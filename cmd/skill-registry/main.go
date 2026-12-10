@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -17,13 +18,18 @@ import (
 	"skill_registry/internal/backend/httpserver"
 	catalog "skill_registry/internal/catalog/domain"
 	cataloginfra "skill_registry/internal/catalog/infra"
+	"skill_registry/internal/enterprise"
 	artifactadapter "skill_registry/internal/platform/artifact"
 	"skill_registry/internal/platform/auth"
 )
 
 func main() {
-	runtime, err := backend.NewRuntime(context.Background(), configuredRuntimeConfig())
+	ctx := context.Background()
+	runtime, err := backend.NewRuntime(ctx, configuredRuntimeConfig())
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err := seedEnterpriseCatalog(ctx, runtime); err != nil {
 		log.Fatal(err)
 	}
 
@@ -141,7 +147,7 @@ func configuredRuntimeConfig() backend.Config {
 	}
 
 	return backend.Config{
-		Addr:                envOrDefault("SKILL_REGISTRY_ADDR", ":8080"),
+		Addr:                configuredAddr(),
 		DatabaseURL:         envOrDefault("SKILL_REGISTRY_DATABASE_URL", "file:"+filepath.Join("data", "skill-registry.db")),
 		SharedWorkspaceRoot: envOrDefault("SKILL_REGISTRY_SHARED_WORKSPACE_ROOT", filepath.Join("data", "packaging-workspaces")),
 		ArtifactSource:      artifactSource,
@@ -161,6 +167,7 @@ func configuredRuntimeConfig() backend.Config {
 			NPMRegistryPublishAuthorization: artifactPublishAuthorization,
 			PublicNPMRegistryURL:            publicInstallURL,
 			AuthTokens:                      configuredAuthTokens(),
+			Enterprise:                      configuredEnterprise(),
 			ExternalSkillSearcher:           configuredExternalSkillSearcher(),
 			Logger:                          log.New(os.Stderr, "", 0),
 		},
@@ -178,6 +185,74 @@ func configuredRuntimeConfig() backend.Config {
 		},
 		IdempotencyTTL: 10 * time.Minute,
 	}
+}
+
+// seedEnterpriseCatalog records the fixture's exact releases through the normal
+// import path and checks every pinned approval against the digest the artifact
+// source computed. Enterprise principals cannot reach the write routes, so this
+// is the only way a demo fixture gets real catalog rows and real digests.
+func seedEnterpriseCatalog(ctx context.Context, runtime *backend.Runtime) error {
+	if !envBoolOrDefault("ENTERPRISE_MODE", false) {
+		return nil
+	}
+	path := strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE"))
+	if path == "" {
+		return nil
+	}
+	fixture, err := enterprise.LoadFixture(path)
+	if err != nil {
+		return err
+	}
+	if len(fixture.Catalog) == 0 {
+		return nil
+	}
+
+	releases := make([]backend.CatalogRelease, 0, len(fixture.Catalog))
+	for _, entry := range fixture.Catalog {
+		releases = append(releases, backend.CatalogRelease{PackageName: entry.PackageName, Version: entry.Version})
+	}
+	digests, err := runtime.SeedCatalogReleases(ctx, releases)
+	if err != nil {
+		return err
+	}
+	for _, approval := range fixture.Approvals {
+		if strings.TrimSpace(approval.Integrity) == "" {
+			continue
+		}
+		key := approval.PackageName + "@" + approval.Version
+		resolved, seeded := digests[key]
+		if seeded && resolved != approval.Integrity {
+			return fmt.Errorf("fixture approval for %s pins %s but the artifact source resolved %s", key, approval.Integrity, resolved)
+		}
+	}
+	return nil
+}
+
+func configuredEnterprise() *enterprise.Config {
+	if !envBoolOrDefault("ENTERPRISE_MODE", false) {
+		return nil
+	}
+	authMode := strings.TrimSpace(os.Getenv("ENTERPRISE_AUTH_MODE"))
+	if authMode != "" && authMode != "static" {
+		log.Fatalf("unrecognized ENTERPRISE_AUTH_MODE %q: only static is supported", authMode)
+	}
+	return &enterprise.Config{
+		Enabled:        true,
+		Debug:          envBoolOrDefault("ENTERPRISE_DEBUG", false),
+		FixturePath:    strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
+		SigningKeyPath: strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
+		KeyID:          strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_ID")),
+	}
+}
+
+func configuredAddr() string {
+	if addr := strings.TrimSpace(os.Getenv("SKILL_REGISTRY_ADDR")); addr != "" {
+		return addr
+	}
+	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+		return ":" + port
+	}
+	return ":8080"
 }
 
 func configuredAuthTokens() map[string]auth.TokenConfig {

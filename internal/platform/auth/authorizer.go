@@ -10,16 +10,25 @@ import (
 )
 
 type Config struct {
-	ReaderToken    string
-	AuthoringToken string
-	PublisherToken string
-	Tokens         map[string]TokenConfig
+	ReaderToken       string
+	AuthoringToken    string
+	PublisherToken    string
+	Tokens            map[string]TokenConfig
+	DisableHeaderAuth bool
 }
 
 type TokenConfig struct {
 	Role            string   `json:"role"`
 	Actor           string   `json:"actor,omitempty"`
 	AllowedPackages []string `json:"allowedPackages,omitempty"`
+	SubjectID       string   `json:"subjectId,omitempty"`
+	SubjectType     string   `json:"subjectType,omitempty"`
+	Roles           []string `json:"roles,omitempty"`
+	Scopes          []string `json:"scopes,omitempty"`
+	TenantID        string   `json:"tenantId,omitempty"`
+	OrgID           string   `json:"orgId,omitempty"`
+	AuthMode        string   `json:"authMode,omitempty"`
+	AuthRevision    int      `json:"authRevision,omitempty"`
 }
 
 type Principal struct {
@@ -27,6 +36,14 @@ type Principal struct {
 	Actor           string
 	AuthMechanism   string
 	AllowedPackages []string
+	SubjectID       string
+	SubjectType     string
+	Roles           []string
+	Scopes          []string
+	TenantID        string
+	OrgID           string
+	AuthMode        string
+	AuthRevision    int
 }
 
 type Action string
@@ -70,11 +87,27 @@ func NewAuthorizer(config Config) *Authorizer {
 		if actor == "" {
 			actor = role
 		}
+		subjectID := strings.TrimSpace(tokenConfig.SubjectID)
+		if subjectID == "" {
+			subjectID = actor
+		}
+		authRevision := tokenConfig.AuthRevision
+		if authRevision <= 0 {
+			authRevision = 1
+		}
 		tokens[strings.TrimSpace(token)] = Principal{
 			Role:            role,
 			Actor:           actor,
 			AuthMechanism:   "configured_token",
 			AllowedPackages: append([]string(nil), tokenConfig.AllowedPackages...),
+			SubjectID:       subjectID,
+			SubjectType:     strings.TrimSpace(tokenConfig.SubjectType),
+			Roles:           append([]string(nil), tokenConfig.Roles...),
+			Scopes:          append([]string(nil), tokenConfig.Scopes...),
+			TenantID:        strings.TrimSpace(tokenConfig.TenantID),
+			OrgID:           strings.TrimSpace(tokenConfig.OrgID),
+			AuthMode:        strings.TrimSpace(tokenConfig.AuthMode),
+			AuthRevision:    authRevision,
 		}
 	}
 	if len(tokens) == 0 {
@@ -91,7 +124,7 @@ func NewAuthorizer(config Config) *Authorizer {
 
 	return &Authorizer{
 		tokens:          tokens,
-		allowHeaderAuth: len(tokens) == 0,
+		allowHeaderAuth: len(tokens) == 0 && !config.DisableHeaderAuth,
 		capabilities:    defaultCapabilities(),
 	}
 }
@@ -192,6 +225,19 @@ func (e *AuthorizationError) Error() string {
 
 func (e *AuthorizationError) CatalogError() *catalog.Error {
 	return catalog.NewError(e.Status, e.Code, e.Message, e.Details)
+}
+
+func (p Principal) HasScope(scope string) bool {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return true
+	}
+	for _, current := range p.Scopes {
+		if strings.TrimSpace(current) == scope {
+			return true
+		}
+	}
+	return false
 }
 
 func (p Principal) CanAccessPackage(packageName string) bool {

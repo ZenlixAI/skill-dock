@@ -3,7 +3,9 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,6 +58,8 @@ func NewRuntime(ctx context.Context, config Config) (*Runtime, error) {
 	driverName := "sqlite"
 	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
 		driverName = "pgx"
+	} else if err := ensureSQLiteDirectory(databaseURL); err != nil {
+		return nil, err
 	}
 
 	db, err := sql.Open(driverName, databaseURL)
@@ -134,6 +138,53 @@ func NewRuntime(ctx context.Context, config Config) (*Runtime, error) {
 		Handler:    handler,
 		HTTPServer: httpServer,
 	}, nil
+}
+
+// CatalogRelease names one exact release a demo fixture asks the runtime to
+// record through the normal import path.
+type CatalogRelease struct {
+	PackageName string
+	Version     string
+}
+
+// SeedCatalogReleases records fixture releases from the configured artifact
+// source and returns the manifest digest the source computed for each one.
+// Enterprise mode closes every write route to enterprise principals, so a demo
+// fixture has no HTTP path to seed the catalog; seeding here still runs the
+// real release-record import rather than writing synthetic rows.
+func (r *Runtime) SeedCatalogReleases(ctx context.Context, releases []CatalogRelease) (map[string]string, error) {
+	digests := make(map[string]string, len(releases))
+	for _, release := range releases {
+		if _, err := r.Repository.CreateReleaseRecord(ctx, release.PackageName, release.Version, catalog.ReleaseRecordInput{}); err != nil {
+			return nil, fmt.Errorf("seed release %s@%s: %w", release.PackageName, release.Version, err)
+		}
+		detail, err := r.Repository.GetVersion(ctx, release.PackageName, release.Version)
+		if err != nil {
+			return nil, fmt.Errorf("read back release %s@%s: %w", release.PackageName, release.Version, err)
+		}
+		digests[release.PackageName+"@"+release.Version] = detail.Bundle.SkillManifestDigest
+	}
+	return digests, nil
+}
+
+// ensureSQLiteDirectory creates the parent directory of a file-backed SQLite
+// database so a fresh checkout can start without a pre-created data directory.
+func ensureSQLiteDirectory(databaseURL string) error {
+	path := strings.TrimPrefix(databaseURL, "file:")
+	if path == databaseURL {
+		return nil
+	}
+	if query := strings.IndexByte(path, '?'); query >= 0 {
+		path = path[:query]
+	}
+	if path == "" || path == ":memory:" || strings.Contains(path, "mode=memory") {
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if parent == "." || parent == string(filepath.Separator) {
+		return nil
+	}
+	return os.MkdirAll(parent, 0o755)
 }
 
 func configureDBPool(db *sql.DB, config DBPoolConfig) {

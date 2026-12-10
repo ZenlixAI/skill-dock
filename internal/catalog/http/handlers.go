@@ -239,19 +239,22 @@ func (h Handlers) InstallTarget(context *gin.Context) {
 		return
 	}
 
-	h.serveCachedReadJSON(context, h.ReadDetailCacheTTL, func() (any, *catalog.Error) {
-		if h.ResolveInstallTarget == nil {
-			return catalog.InstallResolution{}, nil
-		}
-		payload, resolveErr := h.ResolveInstallTarget(context.Request.Context(), packageName, query.Version)
-		if resolveErr != nil {
-			return nil, platformhttp.CatalogErrorFromError(resolveErr)
-		}
-		if h.PublicInstallTarget != nil {
-			return h.PublicInstallTarget(context.Request, payload), nil
-		}
-		return payload, nil
-	})
+	// A resolution carries an authorization decision — tenant ownership, exact
+	// approval and revocation state — so it is never served from the read cache:
+	// a cached allow would outlive the revocation that should stop the install.
+	if h.ResolveInstallTarget == nil {
+		platformhttp.WriteJSON(context.Writer, stdhttp.StatusOK, catalog.InstallResolution{})
+		return
+	}
+	payload, resolveErr := h.ResolveInstallTarget(context.Request.Context(), packageName, query.Version)
+	if resolveErr != nil {
+		platformhttp.WriteCatalogError(context.Writer, context.Request, resolveErr)
+		return
+	}
+	if h.PublicInstallTarget != nil {
+		payload = h.PublicInstallTarget(context.Request, payload)
+	}
+	platformhttp.WriteJSON(context.Writer, stdhttp.StatusOK, payload)
 }
 
 func (h Handlers) authorizePackage(context *gin.Context, packageName string) bool {

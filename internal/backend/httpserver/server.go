@@ -16,6 +16,8 @@ import (
 
 	catalog "skill_registry/internal/catalog/domain"
 	internalcataloghttp "skill_registry/internal/catalog/http"
+	"skill_registry/internal/enterprise"
+	internalenterprisehttp "skill_registry/internal/enterprise/http"
 	internalgovernancehttp "skill_registry/internal/governance/http"
 	packaging "skill_registry/internal/packaging/domain"
 	platformaudit "skill_registry/internal/platform/audit"
@@ -49,6 +51,7 @@ type ServerConfig struct {
 	NPMRegistryPublishClient        *http.Client
 	PublicNPMRegistryURL            string
 	AuthTokens                      map[string]auth.TokenConfig
+	Enterprise                      *enterprise.Config
 	ImportReview                    ImportReviewFunc
 	Publish                         PublishFunc
 	ExternalSkillSearcher           catalog.ExternalSkillSearcher
@@ -88,6 +91,7 @@ type Server struct {
 	readLimiter                     *platformhttp.RequestLimiter
 	writeLimiter                    *platformhttp.RequestLimiter
 	externalSkillSearcher           catalog.ExternalSkillSearcher
+	enterprise                      *enterprise.Service
 }
 
 func NewServer(config ServerConfig) *Server {
@@ -121,6 +125,17 @@ func NewServer(config ServerConfig) *Server {
 	if config.ExternalSkillSearcher != nil {
 		readService = newExternalReadService(readService, config.ExternalSkillSearcher)
 	}
+	var enterpriseService *enterprise.Service
+	if config.Enterprise != nil && config.Enterprise.Enabled {
+		enterpriseConfig := *config.Enterprise
+		enterpriseConfig.ReadRepository = readService
+		created, err := enterprise.NewService(enterpriseConfig)
+		if err != nil {
+			panic("enterprise service: " + err.Error())
+		}
+		enterpriseService = created
+		readService = &enterpriseReadRepository{ReadRepository: readService, service: enterpriseService}
+	}
 
 	server := &Server{
 		authorizer:                      authorizer,
@@ -142,6 +157,7 @@ func NewServer(config ServerConfig) *Server {
 		readLimiter:                     platformhttp.NewRequestLimiter(config.ReadMaxInFlight),
 		writeLimiter:                    platformhttp.NewRequestLimiter(config.WriteMaxInFlight),
 		externalSkillSearcher:           config.ExternalSkillSearcher,
+		enterprise:                      enterpriseService,
 	}
 	readModule := internalcataloghttp.NewReadWorkflow(readService)
 	server.listSkillsFunc = readModule.ListSkills
@@ -200,6 +216,7 @@ func (s *Server) readCacheKey(request *http.Request, principal auth.Principal) s
 		request.URL.EscapedPath(),
 		request.URL.Query().Encode(),
 		principal.Role,
+		principal.TenantID,
 		strings.Join(principal.AllowedPackages, ","),
 	}, "\x00")
 }
@@ -315,6 +332,8 @@ func (s *Server) newEngine() *gin.Engine {
 		ReleaseRecord:     s.protectedActionHandler(auth.ActionReadCatalog, governanceHTTPHandlers.ReleaseRecord),
 		VersionGovernance: s.protectedActionHandler(auth.ActionReadCatalog, governanceHTTPHandlers.VersionGovernance),
 	})
+
+	internalenterprisehttp.RegisterRoutes(engine, s.enterprise)
 
 	if s.mode.servesWriteRoutes() {
 		engine.POST("/api/v1/skill-packaging/import-review", s.protectedActionHandler(auth.ActionPackagingPack, s.importReviewHandler()))
@@ -476,5 +495,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) authenticateRequest(request *http.Request) (auth.Principal, bool) {
+	if s.enterprise != nil {
+		return s.enterprise.Authenticate(request)
+	}
 	return s.authorizer.Authenticate(request)
 }
