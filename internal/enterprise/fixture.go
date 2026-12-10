@@ -14,6 +14,14 @@ type Fixture struct {
 	Principals []FixturePrincipal `json:"principals"`
 	Packages   []FixturePackage   `json:"packages"`
 	Approvals  []FixtureApproval  `json:"approvals"`
+	// Catalog lists exact releases the runtime records from the artifact
+	// source at startup, so a demo fixture ships real tarball digests.
+	Catalog []FixtureCatalogRelease `json:"catalog"`
+}
+
+type FixtureCatalogRelease struct {
+	PackageName string `json:"packageName"`
+	Version     string `json:"version"`
 }
 
 type FixtureTenant struct {
@@ -40,7 +48,8 @@ type FixtureApproval struct {
 	Integrity   string `json:"integrity"`
 }
 
-func loadFixture(path string) (Fixture, error) {
+// LoadFixture reads the static enterprise fixture from disk.
+func LoadFixture(path string) (Fixture, error) {
 	var fixture Fixture
 	raw, err := os.ReadFile(path)
 	if err != nil {

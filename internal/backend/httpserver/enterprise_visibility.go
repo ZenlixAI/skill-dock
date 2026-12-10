@@ -69,10 +69,13 @@ func (r *enterpriseReadRepository) GetVersion(ctx context.Context, packageName s
 	return r.ReadRepository.GetVersion(ctx, packageName, version)
 }
 
+// ResolveInstallTarget applies the same consumption gate as the enterprise
+// resolution entry. The skills CLI reaches this catalog route, so visibility
+// alone would let a tenant token resolve any visible version, approved or not.
 func (r *enterpriseReadRepository) ResolveInstallTarget(ctx context.Context, packageName string, version string) (catalog.InstallResolution, error) {
-	if !r.visible(ctx, packageName) {
-		return catalog.InstallResolution{}, catalog.NewError(
-			stdhttp.StatusForbidden, "not_visible", "Skill is not visible to this tenant.", nil)
+	principal := auth.PrincipalFromContext(ctx)
+	if _, gateErr := r.service.CheckConsume(principal, packageName, version); gateErr != nil {
+		return catalog.InstallResolution{}, catalog.NewError(gateErr.Status, gateErr.Code, gateErr.Message, nil)
 	}
 	return r.ReadRepository.ResolveInstallTarget(ctx, packageName, version)
 }

@@ -25,6 +25,9 @@ func newEnterpriseTestServer(t *testing.T) *httptest.Server {
 				"@platform.skill/pdf-skill":   "tenant-a",
 				"@platform.skill/code-review": "tenant-b",
 			},
+			Approvals: []enterprise.SeedApproval{
+				{PackageName: "@platform.skill/pdf-skill", Version: "1.2.0", Decision: "approved"},
+			},
 		},
 	})
 	return httptest.NewServer(server.Handler())
@@ -87,6 +90,42 @@ func TestEnterpriseCatalogListHidesOtherTenantPackages(t *testing.T) {
 	defer owned.Body.Close()
 	if owned.StatusCode != http.StatusOK {
 		t.Fatalf("expected owner detail 200, got %d", owned.StatusCode)
+	}
+}
+
+// The skills CLI resolves through the catalog route, so that route must apply
+// the exact-version approval gate too: visibility alone is not consumption.
+func TestEnterpriseCatalogInstallTargetRequiresExactApproval(t *testing.T) {
+	server := newEnterpriseTestServer(t)
+	defer server.Close()
+
+	unapproved := enterpriseGet(t, server, "/api/v1/skills/%40platform.skill%2Fpdf-skill/install-target?version=1.0.0", "token-a")
+	defer unapproved.Body.Close()
+	if unapproved.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for an unapproved version, got %d", unapproved.StatusCode)
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(unapproved.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if body.Error.Code != "not_approved" {
+		t.Fatalf("expected not_approved, got %q", body.Error.Code)
+	}
+
+	approved := enterpriseGet(t, server, "/api/v1/skills/%40platform.skill%2Fpdf-skill/install-target?version=1.2.0", "token-a")
+	defer approved.Body.Close()
+	if approved.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for the approved version, got %d", approved.StatusCode)
+	}
+
+	foreign := enterpriseGet(t, server, "/api/v1/skills/%40platform.skill%2Fpdf-skill/install-target?version=1.2.0", "token-b")
+	defer foreign.Body.Close()
+	if foreign.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for another tenant, got %d", foreign.StatusCode)
 	}
 }
 

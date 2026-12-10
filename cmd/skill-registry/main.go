@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -23,8 +24,12 @@ import (
 )
 
 func main() {
-	runtime, err := backend.NewRuntime(context.Background(), configuredRuntimeConfig())
+	ctx := context.Background()
+	runtime, err := backend.NewRuntime(ctx, configuredRuntimeConfig())
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err := seedEnterpriseCatalog(ctx, runtime); err != nil {
 		log.Fatal(err)
 	}
 
@@ -182,6 +187,47 @@ func configuredRuntimeConfig() backend.Config {
 	}
 }
 
+// seedEnterpriseCatalog records the fixture's exact releases through the normal
+// import path and checks every pinned approval against the digest the artifact
+// source computed. Enterprise principals cannot reach the write routes, so this
+// is the only way a demo fixture gets real catalog rows and real digests.
+func seedEnterpriseCatalog(ctx context.Context, runtime *backend.Runtime) error {
+	if !envBoolOrDefault("ENTERPRISE_MODE", false) {
+		return nil
+	}
+	path := strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE"))
+	if path == "" {
+		return nil
+	}
+	fixture, err := enterprise.LoadFixture(path)
+	if err != nil {
+		return err
+	}
+	if len(fixture.Catalog) == 0 {
+		return nil
+	}
+
+	releases := make([]backend.CatalogRelease, 0, len(fixture.Catalog))
+	for _, entry := range fixture.Catalog {
+		releases = append(releases, backend.CatalogRelease{PackageName: entry.PackageName, Version: entry.Version})
+	}
+	digests, err := runtime.SeedCatalogReleases(ctx, releases)
+	if err != nil {
+		return err
+	}
+	for _, approval := range fixture.Approvals {
+		if strings.TrimSpace(approval.Integrity) == "" {
+			continue
+		}
+		key := approval.PackageName + "@" + approval.Version
+		resolved, seeded := digests[key]
+		if seeded && resolved != approval.Integrity {
+			return fmt.Errorf("fixture approval for %s pins %s but the artifact source resolved %s", key, approval.Integrity, resolved)
+		}
+	}
+	return nil
+}
+
 func configuredEnterprise() *enterprise.Config {
 	if !envBoolOrDefault("ENTERPRISE_MODE", false) {
 		return nil
@@ -194,6 +240,7 @@ func configuredEnterprise() *enterprise.Config {
 		Enabled:        true,
 		FixturePath:    strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
 		SigningKeyPath: strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
+		KeyID:          strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_ID")),
 	}
 }
 

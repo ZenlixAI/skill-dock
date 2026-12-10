@@ -185,7 +185,7 @@ func NewService(config Config) (*Service, error) {
 
 	var seed serviceSeed
 	if service.fixturePath != "" {
-		fixture, loadErr := loadFixture(service.fixturePath)
+		fixture, loadErr := LoadFixture(service.fixturePath)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -603,8 +603,38 @@ func (s *Service) ResolveInstallTarget(ctx context.Context, principal auth.Princ
 	if packageName == "" || !semverPattern.MatchString(version) {
 		return catalog.InstallResolution{}, newError(http.StatusBadRequest, "invalid_request", "package and an exact version are required.")
 	}
+	approval, gateErr := s.CheckConsume(principal, packageName, version)
+	if gateErr != nil {
+		return catalog.InstallResolution{}, gateErr
+	}
+	if s.readRepository == nil {
+		return catalog.InstallResolution{}, newError(http.StatusInternalServerError, "internal_error", "Catalog is not configured.")
+	}
+
+	resolution, err := s.readRepository.ResolveInstallTarget(ctx, packageName, version)
+	if err != nil {
+		var catalogError *catalog.Error
+		if errors.As(err, &catalogError) {
+			if catalogError.Status == http.StatusNotFound {
+				return catalog.InstallResolution{}, newError(http.StatusNotFound, CodeNotApproved, "Exact skill version is not resolvable.")
+			}
+			return catalog.InstallResolution{}, newError(catalogError.Status, catalogError.Code, catalogError.Message)
+		}
+		return catalog.InstallResolution{}, newError(http.StatusInternalServerError, "internal_error", "Internal server error.")
+	}
+	if approval.Integrity != "" && strings.HasPrefix(resolution.Integrity, "sha256:") && resolution.Integrity != approval.Integrity {
+		return catalog.InstallResolution{}, newError(http.StatusForbidden, "integrity_mismatch", "Resolved integrity does not match the approved integrity.")
+	}
+	return resolution, nil
+}
+
+// CheckConsume is the consumption gate for one exact version: the tenant must
+// own the package, the version must not be revoked, and the tenant must hold an
+// approved exact version. Catalog resolution routes share it so a tenant token
+// cannot fetch a tarball the enterprise resolution entry would refuse.
+func (s *Service) CheckConsume(principal auth.Principal, packageName string, version string) (*SkillApproval, *Error) {
 	if !s.VisibleTo(principal, packageName) {
-		return catalog.InstallResolution{}, newError(http.StatusForbidden, CodeNotVisible, "Skill is not visible to this tenant.")
+		return nil, newError(http.StatusForbidden, CodeNotVisible, "Skill is not visible to this tenant.")
 	}
 
 	s.mu.RLock()
@@ -626,30 +656,12 @@ func (s *Service) ResolveInstallTarget(ctx context.Context, principal auth.Princ
 	s.mu.RUnlock()
 
 	if revoked {
-		return catalog.InstallResolution{}, newError(http.StatusForbidden, CodeRevoked, "Skill version is revoked.")
+		return nil, newError(http.StatusForbidden, CodeRevoked, "Skill version is revoked.")
 	}
 	if approval == nil || approval.Decision != "approved" {
-		return catalog.InstallResolution{}, newError(http.StatusForbidden, CodeNotApproved, "Exact skill version is not approved for this tenant.")
+		return nil, newError(http.StatusForbidden, CodeNotApproved, "Exact skill version is not approved for this tenant.")
 	}
-	if s.readRepository == nil {
-		return catalog.InstallResolution{}, newError(http.StatusInternalServerError, "internal_error", "Catalog is not configured.")
-	}
-
-	resolution, err := s.readRepository.ResolveInstallTarget(ctx, packageName, version)
-	if err != nil {
-		var catalogError *catalog.Error
-		if errors.As(err, &catalogError) {
-			if catalogError.Status == http.StatusNotFound {
-				return catalog.InstallResolution{}, newError(http.StatusNotFound, CodeNotApproved, "Exact skill version is not resolvable.")
-			}
-			return catalog.InstallResolution{}, newError(catalogError.Status, catalogError.Code, catalogError.Message)
-		}
-		return catalog.InstallResolution{}, newError(http.StatusInternalServerError, "internal_error", "Internal server error.")
-	}
-	if approval.Integrity != "" && strings.HasPrefix(resolution.Integrity, "sha256:") && resolution.Integrity != approval.Integrity {
-		return catalog.InstallResolution{}, newError(http.StatusForbidden, "integrity_mismatch", "Resolved integrity does not match the approved integrity.")
-	}
-	return resolution, nil
+	return approval, nil
 }
 
 // VisibleTo reports whether a principal's tenant may see a package. Packages
@@ -689,7 +701,7 @@ func (s *Service) Reset() error {
 	defer s.mu.Unlock()
 	seed := s.seed
 	if s.fixturePath != "" {
-		fixture, err := loadFixture(s.fixturePath)
+		fixture, err := LoadFixture(s.fixturePath)
 		if err != nil {
 			return err
 		}
