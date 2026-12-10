@@ -17,6 +17,7 @@ import (
 	"skill_registry/internal/backend/httpserver"
 	catalog "skill_registry/internal/catalog/domain"
 	cataloginfra "skill_registry/internal/catalog/infra"
+	"skill_registry/internal/enterprise"
 	artifactadapter "skill_registry/internal/platform/artifact"
 	"skill_registry/internal/platform/auth"
 )
@@ -141,7 +142,7 @@ func configuredRuntimeConfig() backend.Config {
 	}
 
 	return backend.Config{
-		Addr:                envOrDefault("SKILL_REGISTRY_ADDR", ":8080"),
+		Addr:                configuredAddr(),
 		DatabaseURL:         envOrDefault("SKILL_REGISTRY_DATABASE_URL", "file:"+filepath.Join("data", "skill-registry.db")),
 		SharedWorkspaceRoot: envOrDefault("SKILL_REGISTRY_SHARED_WORKSPACE_ROOT", filepath.Join("data", "packaging-workspaces")),
 		ArtifactSource:      artifactSource,
@@ -161,6 +162,7 @@ func configuredRuntimeConfig() backend.Config {
 			NPMRegistryPublishAuthorization: artifactPublishAuthorization,
 			PublicNPMRegistryURL:            publicInstallURL,
 			AuthTokens:                      configuredAuthTokens(),
+			Enterprise:                      configuredEnterprise(),
 			ExternalSkillSearcher:           configuredExternalSkillSearcher(),
 			Logger:                          log.New(os.Stderr, "", 0),
 		},
@@ -178,6 +180,31 @@ func configuredRuntimeConfig() backend.Config {
 		},
 		IdempotencyTTL: 10 * time.Minute,
 	}
+}
+
+func configuredEnterprise() *enterprise.Config {
+	if !envBoolOrDefault("ENTERPRISE_MODE", false) {
+		return nil
+	}
+	authMode := strings.TrimSpace(os.Getenv("ENTERPRISE_AUTH_MODE"))
+	if authMode != "" && authMode != "static" {
+		log.Fatalf("unrecognized ENTERPRISE_AUTH_MODE %q: only static is supported", authMode)
+	}
+	return &enterprise.Config{
+		Enabled:        true,
+		FixturePath:    strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
+		SigningKeyPath: strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
+	}
+}
+
+func configuredAddr() string {
+	if addr := strings.TrimSpace(os.Getenv("SKILL_REGISTRY_ADDR")); addr != "" {
+		return addr
+	}
+	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+		return ":" + port
+	}
+	return ":8080"
 }
 
 func configuredAuthTokens() map[string]auth.TokenConfig {

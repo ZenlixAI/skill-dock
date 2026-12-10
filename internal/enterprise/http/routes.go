@@ -1,0 +1,25 @@
+package http
+
+import (
+	"github.com/gin-gonic/gin"
+
+	"skill_registry/internal/enterprise"
+)
+
+func RegisterRoutes(engine *gin.Engine, service *enterprise.Service) {
+	if engine == nil || service == nil {
+		return
+	}
+	handlers := &handlers{service: service}
+
+	engine.GET("/api/v1/enterprise/skills/policies/effective", handlers.effectivePolicy)
+	engine.GET("/api/v1/enterprise/skills/revocations", handlers.revocations)
+	engine.POST("/api/v1/enterprise/skills/revocations", handlers.requireScope("skill:approve", handlers.addRevocation))
+	engine.POST("/api/v1/enterprise/skills/approvals", handlers.requireScope("skill:approve", handlers.createApproval))
+	engine.POST("/api/v1/enterprise/skills/reports", handlers.requireScope("skill:report", handlers.createReport))
+	engine.GET("/api/v1/enterprise/skills/:package/install-target", handlers.installTarget)
+
+	engine.GET("/api/v1/enterprise/debug/state", handlers.requireAdmin(handlers.debugState))
+	engine.GET("/api/v1/enterprise/debug/signing-key", handlers.requireAdmin(handlers.debugSigningKey))
+	engine.POST("/api/v1/enterprise/debug/reset", handlers.requireAdmin(handlers.debugReset))
+}

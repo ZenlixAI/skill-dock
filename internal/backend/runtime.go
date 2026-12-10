@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,6 +57,8 @@ func NewRuntime(ctx context.Context, config Config) (*Runtime, error) {
 	driverName := "sqlite"
 	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
 		driverName = "pgx"
+	} else if err := ensureSQLiteDirectory(databaseURL); err != nil {
+		return nil, err
 	}
 
 	db, err := sql.Open(driverName, databaseURL)
@@ -134,6 +137,26 @@ func NewRuntime(ctx context.Context, config Config) (*Runtime, error) {
 		Handler:    handler,
 		HTTPServer: httpServer,
 	}, nil
+}
+
+// ensureSQLiteDirectory creates the parent directory of a file-backed SQLite
+// database so a fresh checkout can start without a pre-created data directory.
+func ensureSQLiteDirectory(databaseURL string) error {
+	path := strings.TrimPrefix(databaseURL, "file:")
+	if path == databaseURL {
+		return nil
+	}
+	if query := strings.IndexByte(path, '?'); query >= 0 {
+		path = path[:query]
+	}
+	if path == "" || path == ":memory:" || strings.Contains(path, "mode=memory") {
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if parent == "." || parent == string(filepath.Separator) {
+		return nil
+	}
+	return os.MkdirAll(parent, 0o755)
 }
 
 func configureDBPool(db *sql.DB, config DBPoolConfig) {

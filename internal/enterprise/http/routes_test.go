@@ -1,0 +1,298 @@
+package http_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	cataloginfra "skill_registry/internal/catalog/infra"
+	"skill_registry/internal/enterprise"
+	enterprisehttp "skill_registry/internal/enterprise/http"
+	"skill_registry/internal/platform/auth"
+)
+
+const (
+	testPackage = "@platform.skill/pdf-skill"
+	testVersion = "1.2.0"
+
+	testIntegrity = "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
+	testSigningKeyPEM = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICIZANFFJqLt2A7sGfv8bv5eyD0jYnUhcxwjX0t2auKa\n-----END PRIVATE KEY-----\n"
+)
+
+type testHarness struct {
+	engine    *gin.Engine
+	service   *enterprise.Service
+	integrity string
+}
+
+func newTestHarness(t *testing.T) *testHarness {
+	t.Helper()
+	repository := cataloginfra.NewMemoryRepository(cataloginfra.SampleData())
+
+	service, err := enterprise.NewService(enterprise.Config{
+		Enabled: true,
+		Principals: map[string]enterprise.PrincipalConfig{
+			"admin-a":  {TenantID: "tenant-a", SubjectID: "admin-a", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
+			"member-a": {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
+			"admin-b":  {TenantID: "tenant-b", SubjectID: "admin-b", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
+		},
+		TenantIDs:      []string{"tenant-a", "tenant-b"},
+		Ownership:      map[string]string{testPackage: "tenant-a"},
+		Approvals:      []enterprise.SeedApproval{{PackageName: testPackage, Version: testVersion, Integrity: testIntegrity, Decision: "approved", Capabilities: []string{}}},
+		SigningKeyPEM:  testSigningKeyPEM,
+		KeyID:          "control-plane-2026-12",
+		ReadRepository: repository,
+	})
+	if err != nil {
+		t.Fatalf("new enterprise service: %v", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.UseRawPath = true
+	engine.UnescapePathValues = false
+	engine.Use(func(context *gin.Context) {
+		if principal, ok := service.Authenticate(context.Request); ok {
+			context.Request = context.Request.WithContext(auth.ContextWithPrincipal(context.Request.Context(), principal))
+		}
+		context.Next()
+	})
+	enterprisehttp.RegisterRoutes(engine, service)
+
+	return &testHarness{engine: engine, service: service, integrity: testIntegrity}
+}
+
+func (h *testHarness) request(t *testing.T, method string, path string, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body == nil {
+		reader = bytes.NewReader(nil)
+	} else {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	request := httptest.NewRequest(method, path, reader)
+	request.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	recorder := httptest.NewRecorder()
+	h.engine.ServeHTTP(recorder, request)
+	return recorder
+}
+
+type effectiveResponse struct {
+	Policy      enterprise.PolicyEnvelope `json:"policy"`
+	Revocations enterprise.RevocationList `json:"revocations"`
+}
+
+func (h *testHarness) effective(t *testing.T, token string) effectiveResponse {
+	t.Helper()
+	recorder := h.request(t, http.MethodGet, "/api/v1/enterprise/skills/policies/effective", token, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("effective policy status: got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	var response effectiveResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode effective policy: %v", err)
+	}
+	return response
+}
+
+func TestEnterpriseUnauthenticatedReturns401(t *testing.T) {
+	harness := newTestHarness(t)
+	recorder := harness.request(t, http.MethodGet, "/api/v1/enterprise/skills/policies/effective", "", nil)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recorder.Code)
+	}
+	assertErrorCode(t, recorder, "unauthorized")
+}
+
+func TestApprovalBumpsPolicyRevisionAndSignatureVerifies(t *testing.T) {
+	harness := newTestHarness(t)
+	before := harness.effective(t, "member-a")
+	if before.Policy.Revision != 1 {
+		t.Fatalf("expected baseline revision 1, got %d", before.Policy.Revision)
+	}
+
+	recorder := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/approvals", "admin-a", enterprise.ApproveInput{
+		PackageName:  testPackage,
+		Version:      testVersion,
+		Integrity:    harness.integrity,
+		Capabilities: []string{"fs.read"},
+		Decision:     "approved",
+	})
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+
+	after := harness.effective(t, "member-a")
+	if after.Policy.Revision != before.Policy.Revision+1 {
+		t.Fatalf("expected revision %d, got %d", before.Policy.Revision+1, after.Policy.Revision)
+	}
+	if after.Policy.Subject.Kind != "tenant" || after.Policy.Subject.ID != "tenant-a" {
+		t.Fatalf("unexpected subject %+v", after.Policy.Subject)
+	}
+	if len(after.Policy.Body.Approvals) != 1 {
+		t.Fatalf("expected one approval, got %d", len(after.Policy.Body.Approvals))
+	}
+
+	keyRecorder := harness.request(t, http.MethodGet, "/api/v1/enterprise/debug/signing-key", "admin-a", nil)
+	if keyRecorder.Code != http.StatusOK {
+		t.Fatalf("signing key status: got %d", keyRecorder.Code)
+	}
+	var keyResponse struct {
+		KeyID        string `json:"keyId"`
+		PublicKeyPEM string `json:"publicKeyPem"`
+	}
+	if err := json.Unmarshal(keyRecorder.Body.Bytes(), &keyResponse); err != nil {
+		t.Fatalf("decode signing key: %v", err)
+	}
+	publicKey, err := enterprise.ParsePublicKeyPEM(keyResponse.PublicKeyPEM)
+	if err != nil {
+		t.Fatalf("parse public key: %v", err)
+	}
+	if err := enterprise.VerifyDocumentSignature(after.Policy, publicKey); err != nil {
+		t.Fatalf("verify policy signature: %v", err)
+	}
+	if err := enterprise.ValidatePolicyEnvelope(after.Policy, time.Now().UTC(), publicKey); err != nil {
+		t.Fatalf("validate policy envelope: %v", err)
+	}
+}
+
+func TestReportReplayIsDeduplicated(t *testing.T) {
+	harness := newTestHarness(t)
+	before := harness.service.AuditCount("tenant-a")
+	event := enterprise.RuntimeEvent{
+		SchemaVersion:      "1",
+		EventID:            "event-1",
+		TenantID:           "tenant-a",
+		HostID:             "host-a",
+		Profile:            "default",
+		AssetType:          "skill",
+		Kind:               "observation",
+		ObservationEpoch:   1,
+		Sequence:           1,
+		OccurredAt:         "2026-12-10T00:00:00Z",
+		PolicyRevision:     1,
+		RevocationRevision: 0,
+		Entries: []enterprise.RuntimeEventEntry{{
+			Name: testPackage, Version: testVersion, Integrity: harness.integrity, State: "effective", Result: "ok",
+		}},
+	}
+
+	first := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/reports", "admin-a", event)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d body %s", first.Code, first.Body.String())
+	}
+	second := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/reports", "admin-a", event)
+	if second.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", second.Code)
+	}
+	var duplicate struct {
+		Accepted  bool `json:"accepted"`
+		Duplicate bool `json:"duplicate"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &duplicate); err != nil {
+		t.Fatalf("decode duplicate: %v", err)
+	}
+	if duplicate.Accepted || !duplicate.Duplicate {
+		t.Fatalf("expected duplicate response, got %+v", duplicate)
+	}
+	if after := harness.service.AuditCount("tenant-a"); after != before+1 {
+		t.Fatalf("expected one audit row for two posts, got delta %d", after-before)
+	}
+}
+
+func TestRevocationBumpsRevisionAndBlocksInstall(t *testing.T) {
+	harness := newTestHarness(t)
+	installPath := "/api/v1/enterprise/skills/" + urlEscape(testPackage) + "/install-target?version=" + testVersion
+	if recorder := harness.request(t, http.MethodGet, installPath, "member-a", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("expected approved install target 200, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+
+	before := harness.effective(t, "member-a")
+	recorder := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/revocations", "admin-a", enterprise.RevocationInput{
+		Name:      testPackage,
+		Version:   testVersion,
+		Integrity: harness.integrity,
+		Severity:  "high",
+		Action:    "disable",
+		Reason:    "test revocation",
+	})
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+
+	after := harness.effective(t, "member-a")
+	if after.Revocations.Revision != before.Revocations.Revision+1 {
+		t.Fatalf("expected revocation revision %d, got %d", before.Revocations.Revision+1, after.Revocations.Revision)
+	}
+	if after.Policy.RevocationRevision != before.Policy.RevocationRevision+1 {
+		t.Fatalf("expected policy revocationRevision %d, got %d", before.Policy.RevocationRevision+1, after.Policy.RevocationRevision)
+	}
+
+	blocked := harness.request(t, http.MethodGet, installPath, "member-a", nil)
+	if blocked.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for revoked version, got %d body %s", blocked.Code, blocked.Body.String())
+	}
+	assertErrorCode(t, blocked, "revoked")
+}
+
+func TestCrossTenantInstallTargetIsNotVisible(t *testing.T) {
+	harness := newTestHarness(t)
+	path := "/api/v1/enterprise/skills/" + urlEscape(testPackage) + "/install-target?version=" + testVersion
+	recorder := harness.request(t, http.MethodGet, path, "admin-b", nil)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "not_visible")
+}
+
+func TestDebugSurfaceRequiresAdminScope(t *testing.T) {
+	harness := newTestHarness(t)
+	member := harness.request(t, http.MethodGet, "/api/v1/enterprise/debug/state", "member-a", nil)
+	if member.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", member.Code)
+	}
+	assertErrorCode(t, member, "scope_missing")
+
+	admin := harness.request(t, http.MethodGet, "/api/v1/enterprise/debug/state", "admin-a", nil)
+	if admin.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body %s", admin.Code, admin.Body.String())
+	}
+	var state enterprise.DebugState
+	if err := json.Unmarshal(admin.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode debug state: %v", err)
+	}
+	if state.SigningKeyID == "" || len(state.Tenants) != 2 {
+		t.Fatalf("unexpected debug state %+v", state)
+	}
+}
+
+func assertErrorCode(t *testing.T, recorder *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error body %q: %v", recorder.Body.String(), err)
+	}
+	if body.Code != want {
+		t.Fatalf("expected error code %q, got %q body %s", want, body.Code, recorder.Body.String())
+	}
+}
+
+func urlEscape(packageName string) string {
+	return strings.NewReplacer("@", "%40", "/", "%2F").Replace(packageName)
+}
