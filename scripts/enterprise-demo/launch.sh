@@ -54,7 +54,7 @@ trap cleanup EXIT INT TERM
 go build -o "$work/skill-registry" "$repo_root/cmd/skill-registry"
 
 GIN_MODE=release \
-ENTERPRISE_MODE=1 \
+ENTERPRISE_MODE=1 ENTERPRISE_DEBUG=1 \
 ENTERPRISE_AUTH_MODE=static \
 ENTERPRISE_FIXTURE="$work/fixture.json" \
 ENTERPRISE_SIGNING_KEY_PATH="$work/keys/signing-key.pem" \
@@ -108,12 +108,14 @@ Try
   curl -s -X POST -H 'Authorization: Bearer demo-admin-a' \\
     "http://127.0.0.1:$port/api/v1/enterprise/debug/reset"
 
-Client configuration
-  DSH_SKILL_CENTER_BASE_URL=http://127.0.0.1:$port
-  DSH_SKILL_CENTER_TENANT=tenant-a
+Client configuration (names the plugin reads)
+  DSH_SKILL_CENTER_URL=http://127.0.0.1:$port
+  DSH_TENANT_ID=tenant-a
   DSH_SKILL_CENTER_TOKEN=demo-member-a
-  DSH_SKILL_CENTER_REGISTRY=http://127.0.0.1:$npm_port
   DSH_SKILL_CENTER_KEYS=$work/keys/keys.json
+  # The install registry is the control plane itself: the skills CLI resolves
+  # through its install-target gate, so there is no separate registry setting.
+  # Port $npm_port serves the demo tarballs to the control plane only.
 
 Press Ctrl-C to stop.
 INFO

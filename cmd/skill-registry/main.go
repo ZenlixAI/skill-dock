@@ -238,6 +238,7 @@ func configuredEnterprise() *enterprise.Config {
 	}
 	return &enterprise.Config{
 		Enabled:        true,
+		Debug:          envBoolOrDefault("ENTERPRISE_DEBUG", false),
 		FixturePath:    strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
 		SigningKeyPath: strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
 		KeyID:          strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_ID")),

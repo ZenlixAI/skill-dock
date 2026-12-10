@@ -2,6 +2,7 @@ package http_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,8 +22,6 @@ const (
 	testPackage = "@platform.skill/pdf-skill"
 	testVersion = "1.2.0"
 
-	testIntegrity = "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
-
 	testSigningKeyPEM = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICIZANFFJqLt2A7sGfv8bv5eyD0jYnUhcxwjX0t2auKa\n-----END PRIVATE KEY-----\n"
 )
 
@@ -32,12 +31,42 @@ type testHarness struct {
 	integrity string
 }
 
+type harnessOptions struct {
+	// approvalIntegrity overrides the seeded approval digest; empty means the
+	// digest the sample catalog actually carries.
+	approvalIntegrity string
+	debug             bool
+}
+
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newTestHarnessWith(t, harnessOptions{debug: true})
+}
+
+func newTestHarnessWithApprovalIntegrity(t *testing.T, approvalIntegrity string) *testHarness {
+	t.Helper()
+	return newTestHarnessWith(t, harnessOptions{approvalIntegrity: approvalIntegrity, debug: true})
+}
+
+func newTestHarnessWith(t *testing.T, options harnessOptions) *testHarness {
+	t.Helper()
 	repository := cataloginfra.NewMemoryRepository(cataloginfra.SampleData())
+	resolution, err := repository.ResolveInstallTarget(context.Background(), testPackage, testVersion)
+	if err != nil {
+		t.Fatalf("resolve sample install target: %v", err)
+	}
+	integrity := resolution.SkillManifestDigest
+	if integrity == "" {
+		t.Fatalf("sample catalog has no SKILL.md digest for %s@%s", testPackage, testVersion)
+	}
+	seededIntegrity := integrity
+	if options.approvalIntegrity != "" {
+		seededIntegrity = options.approvalIntegrity
+	}
 
 	service, err := enterprise.NewService(enterprise.Config{
 		Enabled: true,
+		Debug:   options.debug,
 		Principals: map[string]enterprise.PrincipalConfig{
 			"admin-a":  {TenantID: "tenant-a", SubjectID: "admin-a", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
 			"member-a": {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
@@ -45,7 +74,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		},
 		TenantIDs:      []string{"tenant-a", "tenant-b"},
 		Ownership:      map[string]string{testPackage: "tenant-a"},
-		Approvals:      []enterprise.SeedApproval{{PackageName: testPackage, Version: testVersion, Integrity: testIntegrity, Decision: "approved", Capabilities: []string{}}},
+		Approvals:      []enterprise.SeedApproval{{PackageName: testPackage, Version: testVersion, Integrity: seededIntegrity, Decision: "approved", Capabilities: []string{}}},
 		SigningKeyPEM:  testSigningKeyPEM,
 		KeyID:          "control-plane-2026-12",
 		ReadRepository: repository,
@@ -66,7 +95,7 @@ func newTestHarness(t *testing.T) *testHarness {
 	})
 	enterprisehttp.RegisterRoutes(engine, service)
 
-	return &testHarness{engine: engine, service: service, integrity: testIntegrity}
+	return &testHarness{engine: engine, service: service, integrity: integrity}
 }
 
 func (h *testHarness) request(t *testing.T, method string, path string, token string, body any) *httptest.ResponseRecorder {
@@ -295,4 +324,51 @@ func assertErrorCode(t *testing.T, recorder *httptest.ResponseRecorder, want str
 
 func urlEscape(packageName string) string {
 	return strings.NewReplacer("@", "%40", "/", "%2F").Replace(packageName)
+}
+
+func TestInstallTargetRejectsApprovalDigestDrift(t *testing.T) {
+	harness := newTestHarnessWithApprovalIntegrity(t, "sha256:"+strings.Repeat("ab", 32))
+	installPath := "/api/v1/enterprise/skills/" + urlEscape(testPackage) + "/install-target?version=" + testVersion
+	recorder := harness.request(t, http.MethodGet, installPath, "member-a", nil)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for drifted digest, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "integrity_mismatch")
+}
+
+func TestApprovalRequiresTheCatalogDigest(t *testing.T) {
+	harness := newTestHarness(t)
+	recorder := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/approvals", "admin-a", enterprise.ApproveInput{
+		PackageName: testPackage,
+		Version:     testVersion,
+		Integrity:   "sha256:" + strings.Repeat("cd", 32),
+		Decision:    "approved",
+	})
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for a digest the catalog does not carry, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "integrity_mismatch")
+
+	accepted := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/approvals", "admin-a", enterprise.ApproveInput{
+		PackageName: testPackage,
+		Version:     testVersion,
+		Integrity:   harness.integrity,
+		Decision:    "approved",
+	})
+	if accepted.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for the catalog digest, got %d body %s", accepted.Code, accepted.Body.String())
+	}
+}
+
+func TestDebugRoutesNeedExplicitDebugMode(t *testing.T) {
+	harness := newTestHarnessWith(t, harnessOptions{})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/enterprise/debug/state"},
+		{http.MethodGet, "/api/v1/enterprise/debug/signing-key"},
+		{http.MethodPost, "/api/v1/enterprise/debug/reset"},
+	} {
+		if recorder := harness.request(t, route.method, route.path, "admin-a", nil); recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s %s: expected 404 without debug mode, got %d", route.method, route.path, recorder.Code)
+		}
+	}
 }

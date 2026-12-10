@@ -39,7 +39,10 @@ type SeedApproval struct {
 }
 
 type Config struct {
-	Enabled           bool
+	Enabled bool
+	// Debug registers the read-only inspection surface and the reset route that
+	// reloads the fixture. It is off unless a demo or test asks for it.
+	Debug             bool
 	FixturePath       string
 	OrgID             string
 	Principals        map[string]PrincipalConfig
@@ -126,6 +129,7 @@ type Service struct {
 	policyTTL         time.Duration
 	offlineTTL        time.Duration
 	fixturePath       string
+	debug             bool
 	seed              serviceSeed
 
 	orgID      string
@@ -181,6 +185,7 @@ func NewService(config Config) (*Service, error) {
 		policyTTL:         policyTTL,
 		offlineTTL:        offlineTTL,
 		fixturePath:       strings.TrimSpace(config.FixturePath),
+		debug:             config.Debug,
 	}
 
 	var seed serviceSeed
@@ -366,6 +371,10 @@ func newTenantState(tenantID string, now time.Time) *tenantState {
 
 // Authenticate maps a bearer token to a static enterprise principal. Tokens
 // never appear in logs or audit rows.
+func (s *Service) DebugEnabled() bool {
+	return s.debug
+}
+
 func (s *Service) Authenticate(request *http.Request) (auth.Principal, bool) {
 	if request == nil {
 		return auth.Principal{}, false
@@ -472,6 +481,12 @@ func (s *Service) Approve(ctx context.Context, principal auth.Principal, input A
 	}
 	if !s.VisibleTo(principal, input.PackageName) {
 		return SkillApproval{}, newError(http.StatusForbidden, CodeNotVisible, "Skill is not visible to this tenant.")
+	}
+	if input.Decision == "approved" && s.readRepository != nil {
+		resolution, err := s.readRepository.ResolveInstallTarget(ctx, input.PackageName, input.Version)
+		if err != nil || resolution.SkillManifestDigest != input.Integrity {
+			return SkillApproval{}, newError(http.StatusUnprocessableEntity, "integrity_mismatch", "Approved digest must equal the catalog SKILL.md digest for this exact version.")
+		}
 	}
 	capabilities := appendUnique(nil, input.Capabilities...)
 
@@ -622,8 +637,8 @@ func (s *Service) ResolveInstallTarget(ctx context.Context, principal auth.Princ
 		}
 		return catalog.InstallResolution{}, newError(http.StatusInternalServerError, "internal_error", "Internal server error.")
 	}
-	if approval.Integrity != "" && strings.HasPrefix(resolution.Integrity, "sha256:") && resolution.Integrity != approval.Integrity {
-		return catalog.InstallResolution{}, newError(http.StatusForbidden, "integrity_mismatch", "Resolved integrity does not match the approved integrity.")
+	if approval.Integrity != "" && resolution.SkillManifestDigest != approval.Integrity {
+		return catalog.InstallResolution{}, newError(http.StatusForbidden, "integrity_mismatch", "Resolved SKILL.md digest does not match the approved digest.")
 	}
 	return resolution, nil
 }

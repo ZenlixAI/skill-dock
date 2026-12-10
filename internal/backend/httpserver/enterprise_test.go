@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +18,9 @@ func newEnterpriseTestServer(t *testing.T) *httptest.Server {
 		Enterprise: &enterprise.Config{
 			Enabled: true,
 			Principals: map[string]enterprise.PrincipalConfig{
-				"token-a": {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
-				"token-b": {TenantID: "tenant-b", SubjectID: "member-b", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
+				"token-a":       {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
+				"token-b":       {TenantID: "tenant-b", SubjectID: "member-b", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
+				"token-admin-a": {TenantID: "tenant-a", SubjectID: "admin-a", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:consume", "skill:approve", "skill:report"}},
 			},
 			TenantIDs: []string{"tenant-a", "tenant-b"},
 			Ownership: map[string]string{
@@ -146,5 +148,42 @@ func TestEnterpriseInstallTargetRejectsCrossTenantPackage(t *testing.T) {
 	}
 	if body.Code != "not_visible" {
 		t.Fatalf("expected not_visible, got %q", body.Code)
+	}
+}
+
+// A revocation must stop the very next install, not the one after the read
+// cache expires. Resolution answers carry an authorization decision, so the
+// catalog route may not serve them from its five-second read cache.
+func TestEnterpriseRevocationBeatsTheReadCache(t *testing.T) {
+	server := newEnterpriseTestServer(t)
+	defer server.Close()
+
+	const path = "/api/v1/skills/%40platform.skill%2Fpdf-skill/install-target?version=1.2.0"
+	approved := enterpriseGet(t, server, path, "token-a")
+	approved.Body.Close()
+	if approved.StatusCode != http.StatusOK {
+		t.Fatalf("expected the approved version to resolve, got %d", approved.StatusCode)
+	}
+
+	body := bytes.NewBufferString(`{"name":"@platform.skill/pdf-skill","version":"1.2.0","integrity":"sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d2be5a6e7c9a1c4a4b2d9e0f1","severity":"critical","action":"block-new","reason":"cache regression test"}`)
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/enterprise/skills/revocations", body)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer token-admin-a")
+	request.Header.Set("Content-Type", "application/json")
+	revoked, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer revoked.Body.Close()
+	if revoked.StatusCode != http.StatusCreated {
+		t.Fatalf("expected the revocation to be accepted, got %d", revoked.StatusCode)
+	}
+
+	after := enterpriseGet(t, server, path, "token-a")
+	defer after.Body.Close()
+	if after.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected the revoked version to be refused immediately, got %d", after.StatusCode)
 	}
 }
