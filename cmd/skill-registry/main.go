@@ -237,12 +237,25 @@ func configuredEnterprise() *enterprise.Config {
 		log.Fatalf("unrecognized ENTERPRISE_AUTH_MODE %q: only static is supported", authMode)
 	}
 	return &enterprise.Config{
-		Enabled:        true,
-		Debug:          envBoolOrDefault("ENTERPRISE_DEBUG", false),
-		FixturePath:    strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
-		SigningKeyPath: strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
-		KeyID:          strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_ID")),
+		Enabled:              true,
+		Debug:                envBoolOrDefault("ENTERPRISE_DEBUG", false),
+		FixturePath:          strings.TrimSpace(os.Getenv("ENTERPRISE_FIXTURE")),
+		SigningKeyPath:       strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_PATH")),
+		KeyID:                strings.TrimSpace(os.Getenv("ENTERPRISE_SIGNING_KEY_ID")),
+		MaxRevocationGraceMs: configuredGraceCap(),
 	}
+}
+
+func configuredGraceCap() int {
+	raw := strings.TrimSpace(os.Getenv("ENTERPRISE_MAX_REVOCATION_GRACE_MS"))
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		log.Fatalf("ENTERPRISE_MAX_REVOCATION_GRACE_MS must be a non-negative whole number of milliseconds, got %q", raw)
+	}
+	return value
 }
 
 func configuredAddr() string {

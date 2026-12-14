@@ -36,6 +36,7 @@ type harnessOptions struct {
 	// digest the sample catalog actually carries.
 	approvalIntegrity string
 	debug             bool
+	graceCap          int
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -72,12 +73,13 @@ func newTestHarnessWith(t *testing.T, options harnessOptions) *testHarness {
 			"member-a": {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
 			"admin-b":  {TenantID: "tenant-b", SubjectID: "admin-b", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
 		},
-		TenantIDs:      []string{"tenant-a", "tenant-b"},
-		Ownership:      map[string]string{testPackage: "tenant-a"},
-		Approvals:      []enterprise.SeedApproval{{PackageName: testPackage, Version: testVersion, Integrity: seededIntegrity, Decision: "approved", Capabilities: []string{}}},
-		SigningKeyPEM:  testSigningKeyPEM,
-		KeyID:          "control-plane-2026-12",
-		ReadRepository: repository,
+		TenantIDs:            []string{"tenant-a", "tenant-b"},
+		Ownership:            map[string]string{testPackage: "tenant-a"},
+		Approvals:            []enterprise.SeedApproval{{PackageName: testPackage, Version: testVersion, Integrity: seededIntegrity, Decision: "approved", Capabilities: []string{}}},
+		SigningKeyPEM:        testSigningKeyPEM,
+		KeyID:                "control-plane-2026-12",
+		ReadRepository:       repository,
+		MaxRevocationGraceMs: options.graceCap,
 	})
 	if err != nil {
 		t.Fatalf("new enterprise service: %v", err)
@@ -276,6 +278,68 @@ func TestRevocationBumpsRevisionAndBlocksInstall(t *testing.T) {
 		t.Fatalf("expected 403 for revoked version, got %d body %s", blocked.Code, blocked.Body.String())
 	}
 	assertErrorCode(t, blocked, "revoked")
+}
+
+func TestDisableRevocationCarriesAGraceWithinTheTenantCap(t *testing.T) {
+	harness := newTestHarnessWith(t, harnessOptions{debug: true, graceCap: 3600000})
+	path := "/api/v1/enterprise/skills/revocations"
+	base := enterprise.RevocationInput{
+		Name:      testPackage,
+		Version:   testVersion,
+		Integrity: harness.integrity,
+		Severity:  "high",
+		Action:    "disable",
+		Reason:    "test revocation",
+	}
+
+	overCap := base
+	overCap.GraceMs = 7200000
+	recorder := harness.request(t, http.MethodPost, path, "admin-a", overCap)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for a grace over the tenant cap, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "grace_exceeds_cap")
+
+	onBlockNew := base
+	onBlockNew.Action = "block-new"
+	onBlockNew.GraceMs = 60000
+	recorder = harness.request(t, http.MethodPost, path, "admin-a", onBlockNew)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for a grace on block-new, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "grace_not_applicable")
+
+	negative := base
+	negative.GraceMs = -1
+	recorder = harness.request(t, http.MethodPost, path, "admin-a", negative)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for a negative grace, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	assertErrorCode(t, recorder, "invalid_request")
+
+	granted := base
+	granted.GraceMs = 600000
+	recorder = harness.request(t, http.MethodPost, path, "admin-a", granted)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for a disable with a grace inside the cap, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	var created struct {
+		Revocation enterprise.Revocation `json:"revocation"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode revocation: %v", err)
+	}
+	if created.Revocation.GraceMs != 600000 {
+		t.Fatalf("expected graceMs 600000 on the revocation, got %d", created.Revocation.GraceMs)
+	}
+
+	effective := harness.effective(t, "member-a")
+	if effective.Policy.Body.MaxRevocationGraceMs != 3600000 {
+		t.Fatalf("expected the policy to carry the tenant grace cap 3600000, got %d", effective.Policy.Body.MaxRevocationGraceMs)
+	}
+	if len(effective.Revocations.Revocations) != 1 || effective.Revocations.Revocations[0].GraceMs != 600000 {
+		t.Fatalf("expected the effective revocation to carry graceMs 600000, got %+v", effective.Revocations.Revocations)
+	}
 }
 
 func TestCrossTenantInstallTargetIsNotVisible(t *testing.T) {

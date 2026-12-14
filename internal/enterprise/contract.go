@@ -27,13 +27,15 @@ const (
 
 // Contract error codes shared by both centers and the runtime.
 const (
-	CodeNotApproved     = "not_approved"
-	CodeNotVisible      = "not_visible"
-	CodeRevoked         = "revoked"
-	CodeScopeMissing    = "scope_missing"
-	CodeTenantMismatch  = "tenant_mismatch"
-	CodeStaleEvent      = "stale_event"
-	CodeInvalidContract = "invalid_contract"
+	CodeNotApproved        = "not_approved"
+	CodeNotVisible         = "not_visible"
+	CodeRevoked            = "revoked"
+	CodeScopeMissing       = "scope_missing"
+	CodeTenantMismatch     = "tenant_mismatch"
+	CodeStaleEvent         = "stale_event"
+	CodeInvalidContract    = "invalid_contract"
+	CodeGraceNotApplicable = "grace_not_applicable"
+	CodeGraceExceedsCap    = "grace_exceeds_cap"
 )
 
 var contractErrorCodes = map[string]struct{}{
@@ -74,7 +76,8 @@ type SkillApproval struct {
 }
 
 type SkillPolicyBody struct {
-	Approvals []SkillApproval `json:"approvals"`
+	Approvals            []SkillApproval `json:"approvals"`
+	MaxRevocationGraceMs int             `json:"maxRevocationGraceMs,omitempty"`
 }
 
 type PolicyEnvelope struct {
@@ -102,6 +105,7 @@ type Revocation struct {
 	Reason    string  `json:"reason"`
 	IssuedAt  string  `json:"issuedAt"`
 	ExpiresAt *string `json:"expiresAt,omitempty"`
+	GraceMs   int     `json:"graceMs,omitempty"`
 }
 
 type RevocationList struct {
@@ -433,6 +437,9 @@ func ValidatePolicyEnvelope(envelope PolicyEnvelope, now time.Time, publicKey ed
 	if envelope.Body.Approvals == nil {
 		return errors.New("body.approvals is required")
 	}
+	if envelope.Body.MaxRevocationGraceMs < 0 {
+		return errors.New("body.maxRevocationGraceMs must not be negative")
+	}
 	for _, approval := range envelope.Body.Approvals {
 		if err := validateApproval(approval); err != nil {
 			return err
@@ -527,6 +534,10 @@ func validateRevocation(revocation Revocation, now time.Time) error {
 		return errors.New("revocation reason is required")
 	case !timestampPattern.MatchString(revocation.IssuedAt):
 		return errors.New("revocation issuedAt must be an RFC3339 UTC timestamp")
+	case revocation.GraceMs < 0:
+		return errors.New("revocation graceMs must be a non-negative whole number of milliseconds")
+	case revocation.GraceMs > 0 && revocation.Action != "disable":
+		return errors.New("only a disable revocation carries a grace period")
 	}
 	if revocation.ExpiresAt != nil {
 		if !timestampPattern.MatchString(*revocation.ExpiresAt) {

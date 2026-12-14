@@ -55,8 +55,11 @@ type Config struct {
 	MinRuntimeVersion string
 	PolicyTTL         time.Duration
 	OfflineTTL        time.Duration
-	Now               func() time.Time
-	ReadRepository    catalog.ReadRepository
+	// MaxRevocationGraceMs caps the grace a disable revocation may carry; 0
+	// means every disable takes effect at issue time.
+	MaxRevocationGraceMs int
+	Now                  func() time.Time
+	ReadRepository       catalog.ReadRepository
 }
 
 type ApproveInput struct {
@@ -74,6 +77,7 @@ type RevocationInput struct {
 	Severity  string `json:"severity"`
 	Action    string `json:"action"`
 	Reason    string `json:"reason"`
+	GraceMs   int    `json:"graceMs"`
 }
 
 type ReportResult struct {
@@ -119,18 +123,19 @@ type serviceSeed struct {
 type Service struct {
 	mu sync.RWMutex
 
-	now               func() time.Time
-	readRepository    catalog.ReadRepository
-	privateKey        ed25519.PrivateKey
-	publicKey         ed25519.PublicKey
-	publicKeyPEM      string
-	keyID             string
-	minRuntimeVersion string
-	policyTTL         time.Duration
-	offlineTTL        time.Duration
-	fixturePath       string
-	debug             bool
-	seed              serviceSeed
+	now                  func() time.Time
+	readRepository       catalog.ReadRepository
+	privateKey           ed25519.PrivateKey
+	publicKey            ed25519.PublicKey
+	publicKeyPEM         string
+	keyID                string
+	minRuntimeVersion    string
+	policyTTL            time.Duration
+	offlineTTL           time.Duration
+	maxRevocationGraceMs int
+	fixturePath          string
+	debug                bool
+	seed                 serviceSeed
 
 	orgID      string
 	principals map[string]PrincipalConfig
@@ -175,17 +180,18 @@ func NewService(config Config) (*Service, error) {
 	}
 
 	service := &Service{
-		now:               now,
-		readRepository:    config.ReadRepository,
-		privateKey:        privateKey,
-		publicKey:         publicKey,
-		publicKeyPEM:      publicKeyPEM,
-		keyID:             keyID,
-		minRuntimeVersion: minRuntimeVersion,
-		policyTTL:         policyTTL,
-		offlineTTL:        offlineTTL,
-		fixturePath:       strings.TrimSpace(config.FixturePath),
-		debug:             config.Debug,
+		now:                  now,
+		readRepository:       config.ReadRepository,
+		privateKey:           privateKey,
+		publicKey:            publicKey,
+		publicKeyPEM:         publicKeyPEM,
+		keyID:                keyID,
+		minRuntimeVersion:    minRuntimeVersion,
+		policyTTL:            policyTTL,
+		offlineTTL:           offlineTTL,
+		maxRevocationGraceMs: config.MaxRevocationGraceMs,
+		fixturePath:          strings.TrimSpace(config.FixturePath),
+		debug:                config.Debug,
 	}
 
 	var seed serviceSeed
@@ -533,6 +539,12 @@ func (s *Service) AddRevocation(ctx context.Context, principal auth.Principal, i
 		return Revocation{}, newError(http.StatusUnprocessableEntity, "invalid_request", "action must be block-new or disable.")
 	case strings.TrimSpace(input.Reason) == "":
 		return Revocation{}, newError(http.StatusUnprocessableEntity, "invalid_request", "reason is required.")
+	case input.GraceMs < 0:
+		return Revocation{}, newError(http.StatusUnprocessableEntity, "invalid_request", "graceMs must be a non-negative whole number of milliseconds.")
+	case input.GraceMs > 0 && input.Action != "disable":
+		return Revocation{}, newError(http.StatusUnprocessableEntity, CodeGraceNotApplicable, "only a disable revocation carries a grace period.")
+	case input.GraceMs > s.maxRevocationGraceMs:
+		return Revocation{}, newError(http.StatusUnprocessableEntity, CodeGraceExceedsCap, fmt.Sprintf("a withdrawal may wait at most %d ms in this tenant.", s.maxRevocationGraceMs))
 	}
 	if !s.VisibleTo(principal, input.Name) {
 		return Revocation{}, newError(http.StatusForbidden, CodeNotVisible, "Skill is not visible to this tenant.")
@@ -551,6 +563,7 @@ func (s *Service) AddRevocation(ctx context.Context, principal auth.Principal, i
 		Action:    input.Action,
 		Reason:    input.Reason,
 		IssuedAt:  formatTime(now),
+		GraceMs:   input.GraceMs,
 	}
 	tenant.revocations = append(tenant.revocations, revocation)
 	tenant.revocationRevision++
@@ -768,7 +781,7 @@ func (s *Service) buildPolicyLocked(tenant *tenantState) (PolicyEnvelope, error)
 		OfflineUntil:       formatTime(tenant.policyIssuedAt.Add(s.offlineTTL)),
 		RevocationRevision: tenant.revocationRevision,
 		MinRuntimeVersion:  s.minRuntimeVersion,
-		Body:               SkillPolicyBody{Approvals: approvals},
+		Body:               SkillPolicyBody{Approvals: approvals, MaxRevocationGraceMs: s.maxRevocationGraceMs},
 	}
 	signature, err := SignDocument(envelope, s.privateKey, s.keyID)
 	if err != nil {

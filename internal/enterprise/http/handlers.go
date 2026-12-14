@@ -90,6 +90,7 @@ func (h *handlers) addRevocation(context *gin.Context) {
 		Severity:  strings.TrimSpace(input.Severity),
 		Action:    strings.TrimSpace(input.Action),
 		Reason:    strings.TrimSpace(input.Reason),
+		GraceMs:   input.GraceMs,
 	})
 	if serviceErr != nil {
 		writeServiceError(context, serviceErr)
