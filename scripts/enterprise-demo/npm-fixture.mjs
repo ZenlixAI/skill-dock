@@ -14,11 +14,24 @@ if (!root || !port) {
 
 const metadata = JSON.parse(readFileSync(join(root, 'registry', 'metadata.json'), 'utf8'));
 
+// Maps an npm tarball path to the packed file, accepting the leading "@" that
+// npm clients send and the form the catalog writes, and nothing else.
+function tarballFilePath(path) {
+  const segments = path.replace(/^@/, '').split('/');
+  if (segments.length < 4 || segments[segments.length - 2] !== '-') {
+    return null;
+  }
+  const scope = segments[segments.length - 4];
+  const file = segments[segments.length - 1];
+  return `${scope}-${file}`;
+}
+
 const server = createServer((request, response) => {
   const path = decodeURIComponent((request.url ?? '/').split('?')[0].slice(1));
 
-  if (path.startsWith('tarballs/')) {
-    const file = join(root, 'registry', path);
+  const tarballFile = tarballFilePath(path);
+  if (tarballFile !== null) {
+    const file = join(root, 'registry', 'tarballs', tarballFile);
     try {
       if (!statSync(file).isFile()) throw new Error('not a file');
     } catch {

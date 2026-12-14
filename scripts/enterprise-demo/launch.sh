@@ -66,7 +66,7 @@ PORT="$port" \
 SKILL_REGISTRY_DATABASE_URL="file:$work/skill-registry.db" \
 SKILL_REGISTRY_SHARED_WORKSPACE_ROOT="$work/packaging-workspaces" \
 SKILL_REGISTRY_ARTIFACT_READ_URL="http://127.0.0.1:$npm_port" \
-SKILL_REGISTRY_PUBLIC_INSTALL_URL="http://127.0.0.1:$npm_port" \
+SKILL_REGISTRY_PUBLIC_INSTALL_URL="http://127.0.0.1:$port/repository/skills-npm" \
 SKILL_REGISTRY_AUTH_TOKENS_JSON='{}' \
 "$work/skill-registry" &
 server_pid=$!

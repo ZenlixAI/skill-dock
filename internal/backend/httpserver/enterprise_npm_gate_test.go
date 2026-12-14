@@ -224,11 +224,15 @@ func TestEnterpriseInstallTargetPointsAtTheGatedMount(t *testing.T) {
 		t.Fatalf("expected the install target, got %d: %s", response.StatusCode, string(body))
 	}
 	var resolution struct {
-		NPMRegistry string `json:"npmRegistry"`
-		TarballURL  string `json:"tarballUrl"`
+		NPMRegistry        string `json:"npmRegistry"`
+		TarballURL         string `json:"tarballUrl"`
+		RegistryAccessMode string `json:"registryAccessMode"`
 	}
 	if err := json.Unmarshal(body, &resolution); err != nil {
 		t.Fatalf("decode resolution: %v", err)
+	}
+	if resolution.RegistryAccessMode != "direct" {
+		t.Fatalf("expected the client to be told to send its own credential, got %q", resolution.RegistryAccessMode)
 	}
 	expectedRegistry := fixture.server.URL + npmRegistryMountPath
 	if resolution.NPMRegistry != expectedRegistry {
@@ -249,5 +253,33 @@ func TestEnterpriseInstallTargetPointsAtTheGatedMount(t *testing.T) {
 	refused, refusedBody := fixture.get(t, tarball.RequestURI(), "token-b")
 	if refused.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected the install target to stay closed to another tenant, got %d: %s", refused.StatusCode, string(refusedBody))
+	}
+}
+
+func TestCatalogInstallTargetSharesTheGatedContract(t *testing.T) {
+	fixture := newNPMGateFixture(t)
+
+	path := "/api/v1/skills/" + url.PathEscape("@platform.skill/pdf-skill") + "/install-target?version=1.2.0"
+	response, body := fixture.get(t, path, "token-a")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("expected the catalog install target, got %d: %s", response.StatusCode, string(body))
+	}
+	var resolution struct {
+		NPMRegistry        string `json:"npmRegistry"`
+		RegistryAccessMode string `json:"registryAccessMode"`
+	}
+	if err := json.Unmarshal(body, &resolution); err != nil {
+		t.Fatalf("decode resolution: %v", err)
+	}
+	if resolution.NPMRegistry != fixture.server.URL+npmRegistryMountPath || resolution.RegistryAccessMode != "direct" {
+		t.Fatalf("the catalog route does not name the gated mount: %s", string(body))
+	}
+
+	refused, refusedBody := fixture.get(t, path, "token-b")
+	if refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected the catalog route to refuse another tenant, got %d: %s", refused.StatusCode, string(refusedBody))
+	}
+	if code := decodeRefusalCode(t, refusedBody); code != enterprise.CodeNotVisible {
+		t.Fatalf("expected %q, got %q", enterprise.CodeNotVisible, code)
 	}
 }

@@ -30,7 +30,14 @@ for (const release of releases) {
   byPackage.set(release.packageName, list);
 }
 
-const tarballBase = `http://127.0.0.1:${npmPort}/tarballs`;
+const tarballBase = `http://127.0.0.1:${npmPort}`;
+
+// The fixture speaks the npm registry layout the catalog publishes and the
+// skills CLI requests: /@scope/name/-/name-version.tgz.
+const npmTarballURL = (packageName, version) => {
+  const [scope, name] = packageName.replace(/^@/, '').split('/');
+  return `${tarballBase}/@${scope}/${name}/-/${name}-${version}.tgz`;
+};
 const publishedAt = '2026-12-01T00:00:00.000Z';
 
 const metadata = Object.fromEntries(
@@ -50,7 +57,7 @@ const metadata = Object.fromEntries(
             description: 'Demo skill for the enterprise skill-center acceptance story',
             skill: { displayName: 'Enterprise demo skill' },
             dist: {
-              tarball: `${tarballBase}/${release.file}`,
+              tarball: npmTarballURL(release.packageName, release.version),
               integrity: release.integrity,
               shasum: release.shasum,
             },

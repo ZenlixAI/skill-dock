@@ -314,7 +314,13 @@ func (s *Server) newEngine() *gin.Engine {
 				return response
 			}
 			response = internalcataloghttp.RewriteInstallTargetToProxy(request, response)
-			response.RegistryAccessMode = string(InstallTargetModeProxy)
+			if s.enterprise != nil {
+				// The enterprise mount refuses anonymous reads, so the client
+				// sends its own token even though the URL is rewritten here.
+				response.RegistryAccessMode = string(InstallTargetModeDirect)
+			} else {
+				response.RegistryAccessMode = string(InstallTargetModeProxy)
+			}
 			return response
 		},
 	}

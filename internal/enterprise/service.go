@@ -640,6 +640,9 @@ func (s *Service) ResolveInstallTarget(ctx context.Context, principal auth.Princ
 	if approval.Integrity != "" && resolution.SkillManifestDigest != approval.Integrity {
 		return catalog.InstallResolution{}, newError(http.StatusForbidden, "integrity_mismatch", "Resolved SKILL.md digest does not match the approved digest.")
 	}
+	// The client downloads from the gated mount with its own token; it has to
+	// know to send that credential with the artifact request.
+	resolution.RegistryAccessMode = "direct"
 	return resolution, nil
 }
 
