@@ -3589,3 +3589,7 @@ func mustPathFromURL(t *testing.T, raw string) string {
 	}
 	return parsed.EscapedPath()
 }
+
+func (s stubAuditStore) Prune(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}

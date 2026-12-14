@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	cataloginfra "skill_registry/internal/catalog/infra"
 	platformaudit "skill_registry/internal/platform/audit"
@@ -120,4 +121,8 @@ func (s *captureAuditStore) List(context.Context, persist.AuditQuery) (persist.A
 
 func contextWithRequestMetadataForTest(ctx context.Context, requestID string, traceID string) context.Context {
 	return platformhttp.ContextWithRequestMetadata(ctx, requestID, traceID)
+}
+
+func (s *captureAuditStore) Prune(context.Context, time.Time) (int64, error) {
+	return 0, nil
 }

@@ -146,6 +146,7 @@ type stubAuditStore struct {
 	listPage  persist.AuditPage
 	listErr   error
 	pingErr   error
+	pruneErr  error
 }
 
 func (s stubAuditStore) Append(context.Context, persist.AuditEvent) error {
@@ -158,4 +159,8 @@ func (s stubAuditStore) List(context.Context, persist.AuditQuery) (persist.Audit
 
 func (s stubAuditStore) Ping(context.Context) error {
 	return s.pingErr
+}
+
+func (s stubAuditStore) Prune(context.Context, time.Time) (int64, error) {
+	return 0, s.pruneErr
 }

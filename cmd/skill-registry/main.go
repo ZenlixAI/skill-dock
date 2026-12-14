@@ -157,6 +157,7 @@ func configuredRuntimeConfig() backend.Config {
 			InstallTargetMode:               installTargetMode,
 			ReadListCacheTTL:                envDurationOrDefault("SKILL_REGISTRY_READ_CACHE_LIST_TTL", 2*time.Second),
 			ReadDetailCacheTTL:              envDurationOrDefault("SKILL_REGISTRY_READ_CACHE_DETAIL_TTL", 5*time.Second),
+			AuditRetention:                  envDurationOrDefault("SKILL_REGISTRY_AUDIT_RETENTION", 90*24*time.Hour),
 			ReadMaxInFlight:                 envIntOrDefault("SKILL_REGISTRY_READ_MAX_IN_FLIGHT", 64),
 			WriteMaxInFlight:                envIntOrDefault("SKILL_REGISTRY_WRITE_MAX_IN_FLIGHT", 4),
 			ReaderToken:                     os.Getenv("SKILL_REGISTRY_READER_TOKEN"),

@@ -10,6 +10,7 @@ type Config struct {
 	ServesReadRoutes  bool
 	ServesWriteRoutes bool
 	AuditEvents       gin.HandlerFunc
+	AuditEventsExport gin.HandlerFunc
 	Skills            gin.HandlerFunc
 	SkillsSearch      gin.HandlerFunc
 	CuratedSkills     gin.HandlerFunc
@@ -22,6 +23,7 @@ type Config struct {
 func RegisterRoutes(engine *gin.Engine, config Config) {
 	if config.ServesWriteRoutes {
 		registerHeadCompatibleRoute(engine, "/api/v1/audit-events", config.AuditEvents)
+		engine.GET("/api/v1/audit-events/export", config.AuditEventsExport)
 	}
 
 	if !config.ServesReadRoutes {

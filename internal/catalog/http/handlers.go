@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"io"
 	stdhttp "net/http"
 	"net/url"
 	"time"
@@ -17,6 +18,7 @@ import (
 type ServeCachedReadJSONFunc func(stdhttp.ResponseWriter, *stdhttp.Request, time.Duration, func() (any, *catalog.Error))
 type AuthorizePackageFunc func(stdhttp.ResponseWriter, *stdhttp.Request, string) bool
 type ListAuditEventsFunc func(context.Context, auth.Principal, url.Values) (persist.AuditPage, *catalog.Error)
+type ExportAuditEventsFunc func(context.Context, auth.Principal, url.Values, io.Writer) *catalog.Error
 type ListSkillsFunc func(context.Context, auth.Principal, SkillsQuery) (catalog.SkillsPage, *catalog.Error)
 type ListCuratedSkillsFunc func(context.Context, auth.Principal, int, int) (catalog.CuratedSkillsPage, *catalog.Error)
 type GetSkillFunc func(context.Context, string) (catalog.SkillDetail, error)
@@ -31,6 +33,7 @@ type Handlers struct {
 	ReadListCacheTTL     time.Duration
 	ReadDetailCacheTTL   time.Duration
 	ListAuditEvents      ListAuditEventsFunc
+	ExportAuditEvents    ExportAuditEventsFunc
 	ListSkillsFunc       ListSkillsFunc
 	ListCuratedSkills    ListCuratedSkillsFunc
 	GetSkillFunc         GetSkillFunc
@@ -70,6 +73,40 @@ func (h Handlers) AuditEvents(context *gin.Context) {
 		}
 		return h.ListAuditEvents(context.Request.Context(), auth.PrincipalFromContext(context.Request.Context()), context.Request.URL.Query())
 	})
+}
+
+func (h Handlers) AuditEventsExport(context *gin.Context) {
+	packageName := context.Query("package_name")
+	if packageName != "" && !h.authorizePackage(context, packageName) {
+		return
+	}
+	if h.ExportAuditEvents == nil {
+		platformhttp.WriteCatalogError(context.Writer, context.Request, catalog.NewError(stdhttp.StatusServiceUnavailable, "internal_error", "Audit store is not configured.", nil))
+		return
+	}
+	context.Writer.Header().Set("Content-Type", "application/x-ndjson")
+	context.Writer.Header().Set("Content-Disposition", `attachment; filename="audit-events.ndjson"`)
+	writer := &exportResponseWriter{ResponseWriter: context.Writer}
+	if err := h.ExportAuditEvents(context.Request.Context(), auth.PrincipalFromContext(context.Request.Context()), context.Request.URL.Query(), writer); err != nil {
+		if !writer.written {
+			context.Writer.Header().Del("Content-Type")
+			context.Writer.Header().Del("Content-Disposition")
+			platformhttp.WriteCatalogError(context.Writer, context.Request, err)
+		}
+		return
+	}
+}
+
+type exportResponseWriter struct {
+	gin.ResponseWriter
+	written bool
+}
+
+func (w *exportResponseWriter) Write(data []byte) (int, error) {
+	if len(data) > 0 {
+		w.written = true
+	}
+	return w.ResponseWriter.Write(data)
 }
 
 func (h Handlers) SkillsSearch(context *gin.Context) {

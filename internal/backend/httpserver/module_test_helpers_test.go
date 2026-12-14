@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync/atomic"
+	"time"
 
 	catalog "skill_registry/internal/catalog/domain"
 	internalcataloghttp "skill_registry/internal/catalog/http"
@@ -192,4 +193,8 @@ func (s *captureAuditStore) Append(_ context.Context, event persist.AuditEvent) 
 
 func (s *captureAuditStore) List(context.Context, persist.AuditQuery) (persist.AuditPage, error) {
 	return persist.AuditPage{}, nil
+}
+
+func (s *captureAuditStore) Prune(context.Context, time.Time) (int64, error) {
+	return 0, nil
 }

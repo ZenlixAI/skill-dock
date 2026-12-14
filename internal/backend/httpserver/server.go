@@ -57,6 +57,7 @@ type ServerConfig struct {
 	ExternalSkillSearcher           catalog.ExternalSkillSearcher
 	Idempotency                     persist.IdempotencyStore
 	Audit                           persist.AuditStore
+	AuditRetention                  time.Duration
 	Logger                          *log.Logger
 }
 
@@ -70,6 +71,7 @@ type Server struct {
 	getVersionFunc                  func(context.Context, string, string) (catalog.SkillVersionDetail, error)
 	resolveInstallTargetFunc        func(context.Context, string, string) (catalog.InstallResolution, error)
 	auditListEvents                 func(context.Context, auth.Principal, url.Values) (persist.AuditPage, *catalog.Error)
+	auditExportEvents               internalcataloghttp.ExportAuditEventsFunc
 	systemReadyz                    func(context.Context) (internalsystemhttp.Readyz, int)
 	governanceWorkflow              internalgovernancehttp.Workflow
 	npmRegistryURL                  string
@@ -169,8 +171,9 @@ func NewServer(config ServerConfig) *Server {
 	server.getVersionFunc = readModule.GetVersion
 	server.resolveInstallTargetFunc = readModule.ResolveInstallTarget
 	server.accessWorkflow = platformaccess.New(authorizer, auditRecorder, logger)
-	auditQueryModule := platformaudit.NewQueryModule(config.Audit, authorizer, enterpriseService != nil)
+	auditQueryModule := platformaudit.NewQueryModule(config.Audit, authorizer, enterpriseService != nil, config.AuditRetention)
 	server.auditListEvents = auditQueryModule.ListEvents
+	server.auditExportEvents = auditQueryModule.ExportEvents
 	server.governanceWorkflow = internalgovernancehttp.NewWorkflow(authorizer, config.Repository, config.Repository, auditRecorder)
 	server.systemReadyz = internalsystemhttp.NewModule(
 		internalsystemhttp.NamedDependency{Name: "repository", Pinger: internalsystemhttp.DependencyPinger(config.Repository)},
@@ -302,6 +305,7 @@ func (s *Server) newEngine() *gin.Engine {
 		ReadListCacheTTL:     s.readListCacheTTL,
 		ReadDetailCacheTTL:   s.readDetailCacheTTL,
 		ListAuditEvents:      s.auditListEvents,
+		ExportAuditEvents:    s.auditExportEvents,
 		ListSkillsFunc:       s.listSkillsFunc,
 		ListCuratedSkills:    s.listCuratedSkillsFunc,
 		GetSkillFunc:         s.getSkillFunc,
@@ -363,6 +367,7 @@ func (s *Server) newEngine() *gin.Engine {
 		ServesReadRoutes:  s.mode.servesReadRoutes(),
 		ServesWriteRoutes: s.mode.servesWriteRoutes(),
 		AuditEvents:       s.protectedActionHandler(auth.ActionReadAuditEvents, catalogHTTPHandlers.AuditEvents),
+		AuditEventsExport: s.protectedActionHandler(auth.ActionReadAuditEvents, catalogHTTPHandlers.AuditEventsExport),
 		Skills:            s.protectedActionHandler(auth.ActionReadCatalog, catalogHTTPHandlers.Skills),
 		SkillsSearch:      s.protectedActionHandler(auth.ActionReadCatalog, catalogHTTPHandlers.SkillsSearch),
 		CuratedSkills:     s.protectedActionHandler(auth.ActionReadCatalog, catalogHTTPHandlers.CuratedSkills),

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"skill_registry/internal/platform/auth"
 	platformhttp "skill_registry/internal/platform/http"
@@ -86,4 +87,8 @@ func (s *captureAuditStore) Append(_ context.Context, event persist.AuditEvent) 
 
 func (s *captureAuditStore) List(context.Context, persist.AuditQuery) (persist.AuditPage, error) {
 	return persist.AuditPage{}, nil
+}
+
+func (s *captureAuditStore) Prune(context.Context, time.Time) (int64, error) {
+	return 0, nil
 }

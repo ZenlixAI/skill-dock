@@ -22,7 +22,10 @@ Catalog API routes are served under `/api/v1`. Catalog and audit reads require a
 | `GET /api/v1/skills/:package/versions/:version` | Get version detail |
 | `GET /api/v1/skills/:package/install-target` | Resolve a published install target |
 | `GET /api/v1/audit-events` | List audit events |
+| `GET /api/v1/audit-events/export` | Export the same audit rows as NDJSON (`application/x-ndjson`, attachment) |
 | `GET /api/v1/governance-changes` | List governance changes |
+
+Audit routes accept `action`, `actor`, `auth_decision` (`allowed`, `denied`), `package_name`, `version`, `outcome`, `from`, and `to` (RFC3339, inclusive bounds; `from` after `to` answers 400), plus `page_size` and an opaque `cursor` for list reads. `package_name` is required for a token restricted to a package list (403 `package_forbidden`). Rows are scoped to the caller's tenant; export streams every matching row in pages of 100 without a cursor. Rows older than `SKILL_REGISTRY_AUDIT_RETENTION` (default `2160h`) are removed before a list or export answers and are never returned.
 
 ## Public Registry routes
 

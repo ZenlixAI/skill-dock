@@ -3,9 +3,9 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +18,7 @@ import (
 type AuditStore interface {
 	Append(ctx context.Context, event AuditEvent) error
 	List(ctx context.Context, query AuditQuery) (AuditPage, error)
+	Prune(ctx context.Context, before time.Time) (int64, error)
 }
 
 type AuditEvent struct {
@@ -51,8 +52,52 @@ type AuditQuery struct {
 	// unconditional, so a caller with no tenant reads only untagged rows.
 	TenantID     string
 	TenantScoped bool
-	PageSize     int
-	Cursor       int
+	// From and To bound created_at inclusively; a zero time leaves that end open.
+	From     time.Time
+	To       time.Time
+	PageSize int
+	Cursor   AuditCursor
+}
+
+// AuditCursor is the position after which the next page starts: the
+// (created_at, id) pair of the last row of the previous page. Rows are ordered
+// newest first, so a page continues strictly below that pair.
+type AuditCursor struct {
+	CreatedAt string
+	ID        string
+}
+
+func (c AuditCursor) IsZero() bool {
+	return c.CreatedAt == "" && c.ID == ""
+}
+
+const auditCursorPrefix = "cursor_"
+
+func EncodeAuditCursor(createdAt string, id string) string {
+	payload := createdAt + "\n" + id
+	return auditCursorPrefix + base64.RawURLEncoding.EncodeToString([]byte(payload))
+}
+
+func DecodeAuditCursor(raw string) (AuditCursor, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return AuditCursor{}, true
+	}
+	if !strings.HasPrefix(value, auditCursorPrefix) {
+		return AuditCursor{}, false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, auditCursorPrefix))
+	if err != nil {
+		return AuditCursor{}, false
+	}
+	createdAt, id, ok := strings.Cut(string(decoded), "\n")
+	if !ok || strings.TrimSpace(createdAt) == "" || strings.TrimSpace(id) == "" {
+		return AuditCursor{}, false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, createdAt); err != nil {
+		return AuditCursor{}, false
+	}
+	return AuditCursor{CreatedAt: createdAt, ID: id}, true
 }
 
 type AuditRecord struct {
@@ -162,9 +207,6 @@ func (s *SQLAuditStore) List(ctx context.Context, query AuditQuery) (AuditPage, 
 	if query.PageSize > 100 {
 		return AuditPage{}, catalog.NewError(400, "invalid_request", "pageSize must be less than or equal to 100.", map[string]any{"pageSize": query.PageSize})
 	}
-	if query.Cursor < 0 {
-		return AuditPage{}, catalog.NewError(400, "invalid_request", "cursor must be greater than or equal to 0.", map[string]any{"cursor": query.Cursor})
-	}
 
 	queryText := s.listSQL(query)
 
@@ -233,7 +275,8 @@ func (s *SQLAuditStore) List(ctx context.Context, query AuditQuery) (AuditPage, 
 
 	var nextCursor *string
 	if hasNextPage {
-		cursor := strconv.Itoa(query.Cursor + len(items))
+		last := items[len(items)-1]
+		cursor := EncodeAuditCursor(auditTimestamp(last.CreatedAt), last.ID)
 		nextCursor = &cursor
 	}
 
@@ -289,7 +332,16 @@ WHERE 1 = 1`}
 	if query.TenantScoped {
 		parts = append(parts, `AND tenant_id = ?`)
 	}
-	parts = append(parts, `ORDER BY created_at DESC`, `LIMIT ?`, `OFFSET ?`)
+	if !query.From.IsZero() {
+		parts = append(parts, `AND created_at >= ?`)
+	}
+	if !query.To.IsZero() {
+		parts = append(parts, `AND created_at <= ?`)
+	}
+	if !query.Cursor.IsZero() {
+		parts = append(parts, `AND (created_at < ? OR (created_at = ? AND id < ?))`)
+	}
+	parts = append(parts, `ORDER BY created_at DESC, id DESC`, `LIMIT ?`)
 	return auditBindSQL(s.dialect, strings.Join(parts, "\n"))
 }
 
@@ -316,8 +368,27 @@ func (s *SQLAuditStore) listArgs(query AuditQuery) []any {
 	if query.TenantScoped {
 		args = append(args, query.TenantID)
 	}
-	args = append(args, query.PageSize+1, query.Cursor)
+	if !query.From.IsZero() {
+		args = append(args, auditTimestamp(query.From))
+	}
+	if !query.To.IsZero() {
+		args = append(args, auditTimestamp(query.To))
+	}
+	if !query.Cursor.IsZero() {
+		args = append(args, query.Cursor.CreatedAt, query.Cursor.CreatedAt, query.Cursor.ID)
+	}
+	args = append(args, query.PageSize+1)
 	return args
+}
+
+// Prune deletes the events created before the given instant and reports how
+// many rows were removed.
+func (s *SQLAuditStore) Prune(ctx context.Context, before time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, auditBindSQL(s.dialect, `DELETE FROM audit_events WHERE created_at < ?`), auditTimestamp(before))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (s *SQLAuditStore) Ping(ctx context.Context) error {
@@ -364,7 +435,10 @@ func (s *SQLAuditStore) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_audit_events_tenant_created_at ON audit_events(tenant_id, created_at)`); err != nil {
 		return err
 	}
-	return nil
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_audit_events_created_at_id ON audit_events(created_at, id)`); err != nil {
+		return err
+	}
+	return s.normalizeTimestamps(ctx)
 }
 
 // UntaggedTenantCount counts rows written before events carried a tenant. A
@@ -410,11 +484,52 @@ func auditBindSQL(dialect string, query string) string {
 	return builder.String()
 }
 
+// auditTimestamp is fixed width so that stored timestamps order the same way
+// as text comparison, which both the keyset cursor and retention rely on.
 func auditTimestamp(value time.Time) string {
 	if value.IsZero() {
 		value = time.Now().UTC()
 	}
-	return value.UTC().Format(time.RFC3339Nano)
+	return value.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+func (s *SQLAuditStore) normalizeTimestamps(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, created_at FROM audit_events`)
+	if err != nil {
+		return err
+	}
+	type legacyTimestamp struct {
+		id        string
+		createdAt string
+	}
+	var pending []legacyTimestamp
+	for rows.Next() {
+		var row legacyTimestamp
+		if err := rows.Scan(&row.id, &row.createdAt); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, row := range pending {
+		parsed, err := time.Parse(time.RFC3339Nano, row.createdAt)
+		if err != nil {
+			return err
+		}
+		normalized := auditTimestamp(parsed)
+		if normalized == row.createdAt {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, auditBindSQL(s.dialect, `UPDATE audit_events SET created_at = ? WHERE id = ?`), normalized, row.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nullableString(value *string) any {
