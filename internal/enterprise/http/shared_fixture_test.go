@@ -63,6 +63,7 @@ func newHarnessFromFixtureFile(t *testing.T, fixturePath string) *testHarness {
 }
 
 func sharedFixtureReport(eventID string) enterprise.RuntimeEvent {
+	integrity := "sha256:7aeecebe3b9ceac83c1d72a8827edc4455be3c4e9026c7e1c7b716a880e8fb5b"
 	return enterprise.RuntimeEvent{
 		SchemaVersion:      "1",
 		EventID:            eventID,
@@ -78,7 +79,7 @@ func sharedFixtureReport(eventID string) enterprise.RuntimeEvent {
 		RevocationRevision: 0,
 		Entries: []enterprise.RuntimeEventEntry{{
 			Name: "@zenlix/dsh-skill-demo", Version: "1.0.0",
-			Integrity: "sha256:7aeecebe3b9ceac83c1d72a8827edc4455be3c4e9026c7e1c7b716a880e8fb5b",
+			Integrity: &integrity,
 			State:     "effective", Result: "ok",
 		}},
 	}

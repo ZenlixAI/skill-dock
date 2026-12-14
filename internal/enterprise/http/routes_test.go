@@ -204,6 +204,7 @@ func TestApprovalBumpsPolicyRevisionAndSignatureVerifies(t *testing.T) {
 func TestReportReplayIsDeduplicated(t *testing.T) {
 	harness := newTestHarness(t)
 	before := harness.service.AuditCount("tenant-a")
+	integrity := harness.integrity
 	event := enterprise.RuntimeEvent{
 		SchemaVersion:      "1",
 		EventID:            "event-1",
@@ -218,7 +219,7 @@ func TestReportReplayIsDeduplicated(t *testing.T) {
 		PolicyRevision:     1,
 		RevocationRevision: 0,
 		Entries: []enterprise.RuntimeEventEntry{{
-			Name: testPackage, Version: testVersion, Integrity: harness.integrity, State: "effective", Result: "ok",
+			Name: testPackage, Version: testVersion, Integrity: &integrity, State: "effective", Result: "ok",
 		}},
 	}
 
@@ -242,6 +243,41 @@ func TestReportReplayIsDeduplicated(t *testing.T) {
 	}
 	if after := harness.service.AuditCount("tenant-a"); after != before+1 {
 		t.Fatalf("expected one audit row for two posts, got delta %d", after-before)
+	}
+}
+
+func TestReportAcceptsAnEntryWithoutADigest(t *testing.T) {
+	harness := newTestHarness(t)
+	event := enterprise.RuntimeEvent{
+		SchemaVersion:      "1",
+		EventID:            "event-no-digest",
+		TenantID:           "tenant-a",
+		HostID:             "host-a",
+		Profile:            "default",
+		AssetType:          "skill",
+		Kind:               "observation",
+		ObservationEpoch:   1,
+		Sequence:           1,
+		OccurredAt:         "2026-12-10T00:00:00Z",
+		PolicyRevision:     1,
+		RevocationRevision: 0,
+		Entries: []enterprise.RuntimeEventEntry{{
+			Name: testPackage, Version: testVersion, Integrity: nil, State: "effective", Result: "ok",
+		}},
+	}
+
+	response := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/reports", "admin-a", event)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for a null integrity, got %d body %s", response.Code, response.Body.String())
+	}
+
+	bad := "sha256:not-a-digest"
+	event.EventID = "event-bad-digest"
+	event.Sequence = 2
+	event.Entries[0].Integrity = &bad
+	refused := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/reports", "admin-a", event)
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for a malformed digest, got %d body %s", refused.Code, refused.Body.String())
 	}
 }
 
