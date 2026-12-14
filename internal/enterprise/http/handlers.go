@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	cataloghttp "skill_registry/internal/catalog/http"
 	"skill_registry/internal/enterprise"
 	"skill_registry/internal/platform/auth"
 )
@@ -145,7 +146,7 @@ func (h *handlers) installTarget(context *gin.Context) {
 		writeServiceError(context, serviceErr)
 		return
 	}
-	writeJSON(context, stdhttp.StatusOK, resolution)
+	writeJSON(context, stdhttp.StatusOK, cataloghttp.RewriteInstallTargetToProxy(context.Request, resolution))
 }
 
 func (h *handlers) debugState(context *gin.Context) {

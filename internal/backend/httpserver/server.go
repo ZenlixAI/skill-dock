@@ -349,7 +349,7 @@ func (s *Server) newEngine() *gin.Engine {
 		Metrics: systemHTTPHandlers.Metrics,
 	})
 
-	proxy := newNPMRegistryProxy(s.npmRegistryURL, s.publicNPMRegistryURL, s.npmRegistryReadAuthorization, s.npmRegistryPublishAuthorization)
+	proxy := s.gateNPMRegistry(newNPMRegistryProxy(s.npmRegistryURL, s.publicNPMRegistryURL, s.npmRegistryReadAuthorization, s.npmRegistryPublishAuthorization))
 	engine.Any(npmRegistryMountPath, gin.WrapH(proxy))
 	engine.Any(npmRegistryMountPath+"/*path", gin.WrapH(proxy))
 
