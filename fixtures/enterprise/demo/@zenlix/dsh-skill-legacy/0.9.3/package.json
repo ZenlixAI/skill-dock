@@ -1,0 +1,6 @@
+{
+  "name": "@zenlix/dsh-skill-legacy",
+  "version": "0.9.3",
+  "description": "Revoked demo skill for the enterprise skill-center state showcase",
+  "private": true
+}

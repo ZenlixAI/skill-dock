@@ -6,51 +6,60 @@ import { join } from 'node:path';
 const work = process.argv[2];
 const npmPort = Number(process.argv[3]);
 const keyId = process.argv[4];
-const packageName = process.argv[5];
-if (!work || !npmPort || !keyId || !packageName) {
-  console.error('usage: prepare-fixture.mjs <work-dir> <npm-port> <key-id> <package-name>');
+if (!work || !npmPort || !keyId) {
+  console.error('usage: prepare-fixture.mjs <work-dir> <npm-port> <key-id>');
   process.exit(2);
 }
 
-// version \t tarball-file \t integrity \t shasum \t manifest-digest
+// package \t version \t tarball-file \t integrity \t shasum \t manifest-digest
 const releases = readFileSync(join(work, 'releases.tsv'), 'utf8')
   .split('\n')
   .filter(Boolean)
   .map((line) => {
-    const [version, file, integrity, shasum, manifestDigest] = line.split('\t');
-    if (!version || !file || !integrity || !shasum || !manifestDigest) {
+    const [packageName, version, file, integrity, shasum, manifestDigest] = line.split('\t');
+    if (!packageName || !version || !file || !integrity || !shasum || !manifestDigest) {
       throw new Error(`malformed release line: ${line}`);
     }
-    return { version, file, integrity, shasum, manifestDigest };
+    return { packageName, version, file, integrity, shasum, manifestDigest };
   });
+
+const byPackage = new Map();
+for (const release of releases) {
+  const list = byPackage.get(release.packageName) ?? [];
+  list.push(release);
+  byPackage.set(release.packageName, list);
+}
 
 const tarballBase = `http://127.0.0.1:${npmPort}/tarballs`;
 const publishedAt = '2026-12-01T00:00:00.000Z';
 
-const metadata = {
-  [packageName]: {
-    name: packageName,
-    description: 'Demo skill for the enterprise skill-center acceptance story',
-    'dist-tags': { latest: releases[releases.length - 1].version },
-    time: Object.fromEntries(releases.map((release) => [release.version, publishedAt])),
-    versions: Object.fromEntries(
-      releases.map((release) => [
-        release.version,
-        {
-          name: packageName,
-          version: release.version,
-          description: 'Demo skill for the enterprise skill-center acceptance story',
-          skill: { displayName: 'Enterprise demo skill' },
-          dist: {
-            tarball: `${tarballBase}/${release.file}`,
-            integrity: release.integrity,
-            shasum: release.shasum,
+const metadata = Object.fromEntries(
+  [...byPackage].map(([packageName, list]) => [
+    packageName,
+    {
+      name: packageName,
+      description: 'Demo skill for the enterprise skill-center acceptance story',
+      'dist-tags': { latest: list[list.length - 1].version },
+      time: Object.fromEntries(list.map((release) => [release.version, publishedAt])),
+      versions: Object.fromEntries(
+        list.map((release) => [
+          release.version,
+          {
+            name: packageName,
+            version: release.version,
+            description: 'Demo skill for the enterprise skill-center acceptance story',
+            skill: { displayName: 'Enterprise demo skill' },
+            dist: {
+              tarball: `${tarballBase}/${release.file}`,
+              integrity: release.integrity,
+              shasum: release.shasum,
+            },
           },
-        },
-      ]),
-    ),
-  },
-};
+        ]),
+      ),
+    },
+  ]),
+);
 
 const fixture = {
   orgId: 'org-demo',
@@ -89,13 +98,13 @@ const fixture = {
       scopes: ['skill:consume', 'skill:report'],
     },
   ],
-  packages: [{ packageName, tenantId: 'tenant-a' }],
+  packages: [...byPackage.keys()].map((packageName) => ({ packageName, tenantId: 'tenant-a' })),
   approvals: releases.map((release) => ({
-    packageName,
+    packageName: release.packageName,
     version: release.version,
     integrity: release.manifestDigest,
   })),
-  catalog: releases.map((release) => ({ packageName, version: release.version })),
+  catalog: releases.map((release) => ({ packageName: release.packageName, version: release.version })),
 };
 
 const keys = { [keyId]: readFileSync(join(work, 'keys', 'public.pem'), 'utf8') };

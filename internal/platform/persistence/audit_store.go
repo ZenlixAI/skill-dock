@@ -24,6 +24,7 @@ type AuditEvent struct {
 	Action        string
 	RequestID     string
 	TraceID       string
+	TenantID      string
 	Actor         string
 	Role          string
 	AuthMechanism string
@@ -45,6 +46,11 @@ type AuditQuery struct {
 	PackageName  string
 	Version      string
 	Outcome      string
+	// TenantID is the tenant the caller may read. TenantScoped is set by a
+	// deployment that identifies callers by tenant; it makes the filter
+	// unconditional, so a caller with no tenant reads only untagged rows.
+	TenantID     string
+	TenantScoped bool
 	PageSize     int
 	Cursor       int
 }
@@ -53,6 +59,7 @@ type AuditRecord struct {
 	ID            string                             `json:"id"`
 	RequestID     string                             `json:"requestId"`
 	TraceID       string                             `json:"traceId"`
+	TenantID      string                             `json:"-"`
 	Action        string                             `json:"action"`
 	Actor         string                             `json:"actor"`
 	Role          string                             `json:"role"`
@@ -109,6 +116,7 @@ INSERT INTO audit_events (
 	id,
 	request_id,
 	trace_id,
+	tenant_id,
 	action,
 	actor,
 	role,
@@ -122,13 +130,14 @@ INSERT INTO audit_events (
 	status_code,
 	details_json,
 	created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err = s.db.ExecContext(
 		ctx,
 		query,
 		fmt.Sprintf("aud_%d", time.Now().UTC().UnixNano()),
 		strings.TrimSpace(event.RequestID),
 		strings.TrimSpace(event.TraceID),
+		strings.TrimSpace(event.TenantID),
 		strings.TrimSpace(event.Action),
 		strings.TrimSpace(event.Actor),
 		strings.TrimSpace(event.Role),
@@ -181,6 +190,7 @@ func (s *SQLAuditStore) List(ctx context.Context, query AuditQuery) (AuditPage, 
 			&record.ID,
 			&record.RequestID,
 			&record.TraceID,
+			&record.TenantID,
 			&record.Action,
 			&record.Actor,
 			&record.Role,
@@ -242,6 +252,7 @@ SELECT
 	id,
 	request_id,
 	trace_id,
+	tenant_id,
 	action,
 	actor,
 	role,
@@ -275,6 +286,9 @@ WHERE 1 = 1`}
 	if strings.TrimSpace(query.Outcome) != "" {
 		parts = append(parts, `AND outcome = ?`)
 	}
+	if query.TenantScoped {
+		parts = append(parts, `AND tenant_id = ?`)
+	}
 	parts = append(parts, `ORDER BY created_at DESC`, `LIMIT ?`, `OFFSET ?`)
 	return auditBindSQL(s.dialect, strings.Join(parts, "\n"))
 }
@@ -299,6 +313,9 @@ func (s *SQLAuditStore) listArgs(query AuditQuery) []any {
 	if strings.TrimSpace(query.Outcome) != "" {
 		args = append(args, query.Outcome)
 	}
+	if query.TenantScoped {
+		args = append(args, query.TenantID)
+	}
 	args = append(args, query.PageSize+1, query.Cursor)
 	return args
 }
@@ -313,6 +330,7 @@ func (s *SQLAuditStore) migrate(ctx context.Context) error {
 			id TEXT PRIMARY KEY,
 			request_id TEXT NOT NULL,
 			trace_id TEXT NOT NULL DEFAULT '',
+			tenant_id TEXT NOT NULL DEFAULT '',
 			action TEXT NOT NULL,
 			actor TEXT NOT NULL,
 			role TEXT NOT NULL,
@@ -340,7 +358,22 @@ func (s *SQLAuditStore) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `ALTER TABLE audit_events ADD COLUMN auth_decision TEXT NOT NULL DEFAULT ''`); err != nil && !isIgnorableAddColumnError(err) {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE audit_events ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''`); err != nil && !isIgnorableAddColumnError(err) {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_audit_events_tenant_created_at ON audit_events(tenant_id, created_at)`); err != nil {
+		return err
+	}
 	return nil
+}
+
+// UntaggedTenantCount counts rows written before events carried a tenant. A
+// tenant-scoped deployment never returns them, so the count is reported once
+// at startup rather than left to be discovered as missing history.
+func (s *SQLAuditStore) UntaggedTenantCount(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = ''`).Scan(&count)
+	return count, err
 }
 
 func auditSQLDriverNameForURL(databaseURL string) string {

@@ -1,0 +1,6 @@
+{
+  "name": "@zenlix/dsh-skill-writer",
+  "version": "2.0.0",
+  "description": "Second demo skill for the enterprise skill-center state showcase",
+  "private": true
+}

@@ -13,12 +13,16 @@ import (
 )
 
 type QueryModule struct {
-	audit      persist.AuditStore
-	authorizer *auth.Authorizer
+	audit        persist.AuditStore
+	authorizer   *auth.Authorizer
+	tenantScoped bool
 }
 
-func NewQueryModule(store persist.AuditStore, authorizer *auth.Authorizer) *QueryModule {
-	return &QueryModule{audit: store, authorizer: authorizer}
+// NewQueryModule builds the read side. tenantScoped is set by a deployment
+// that identifies every caller by tenant: each row then belongs to the tenant
+// that produced it, and a caller sees only the rows of its own tenant.
+func NewQueryModule(store persist.AuditStore, authorizer *auth.Authorizer, tenantScoped bool) *QueryModule {
+	return &QueryModule{audit: store, authorizer: authorizer, tenantScoped: tenantScoped}
 }
 
 func (m *QueryModule) ListEvents(ctx context.Context, principal auth.Principal, values url.Values) (persist.AuditPage, *catalog.Error) {
@@ -58,6 +62,8 @@ func (m *QueryModule) ListEvents(ctx context.Context, principal auth.Principal, 
 		PackageName:  packageName,
 		Version:      version,
 		Outcome:      values.Get("outcome"),
+		TenantID:     principal.TenantID,
+		TenantScoped: m.tenantScoped,
 		PageSize:     pageSize,
 		Cursor:       cursor,
 	})

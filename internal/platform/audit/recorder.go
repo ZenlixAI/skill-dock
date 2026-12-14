@@ -74,6 +74,7 @@ func (r *Recorder) record(ctx context.Context, current auth.Principal, method st
 	}
 	event.RequestID = platformhttp.RequestIDFromContext(ctx)
 	event.TraceID = platformhttp.TraceIDFromContext(ctx)
+	event.TenantID = current.TenantID
 	event.Actor = current.Actor
 	event.Role = current.Role
 	event.AuthMechanism = current.AuthMechanism

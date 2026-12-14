@@ -80,6 +80,7 @@ type Server struct {
 	publish                         PublishFunc
 	idempotency                     persist.IdempotencyStore
 	auditRecorder                   *platformaudit.Recorder
+	auditStore                      persist.AuditStore
 	logger                          *log.Logger
 	metrics                         *observability.Collector
 	requestID                       atomic.Uint64
@@ -147,6 +148,7 @@ func NewServer(config ServerConfig) *Server {
 		publish:                         config.Publish,
 		idempotency:                     idempotencyStore,
 		auditRecorder:                   auditRecorder,
+		auditStore:                      config.Audit,
 		logger:                          logger,
 		metrics:                         observability.NewCollector(),
 		mode:                            mode,
@@ -167,7 +169,7 @@ func NewServer(config ServerConfig) *Server {
 	server.getVersionFunc = readModule.GetVersion
 	server.resolveInstallTargetFunc = readModule.ResolveInstallTarget
 	server.accessWorkflow = platformaccess.New(authorizer, auditRecorder, logger)
-	auditQueryModule := platformaudit.NewQueryModule(config.Audit, authorizer)
+	auditQueryModule := platformaudit.NewQueryModule(config.Audit, authorizer, enterpriseService != nil)
 	server.auditListEvents = auditQueryModule.ListEvents
 	server.governanceWorkflow = internalgovernancehttp.NewWorkflow(authorizer, config.Repository, config.Repository, auditRecorder)
 	server.systemReadyz = internalsystemhttp.NewModule(
@@ -175,7 +177,48 @@ func NewServer(config ServerConfig) *Server {
 		internalsystemhttp.NamedDependency{Name: "audit", Pinger: internalsystemhttp.DependencyPinger(config.Audit)},
 		internalsystemhttp.NamedDependency{Name: "idempotency", Pinger: internalsystemhttp.DependencyPinger(idempotencyStore)},
 	).Readyz
+	if enterpriseService != nil {
+		server.reportUntaggedAuditRows()
+	}
 	return server
+}
+
+// Rows written before events carried a tenant belong to no readable tenant; a
+// tenant-scoped deployment reports how many it is leaving behind instead of
+// letting them look like history that never happened.
+func (s *Server) reportUntaggedAuditRows() {
+	counter, ok := s.auditStore.(interface {
+		UntaggedTenantCount(context.Context) (int, error)
+	})
+	if !ok {
+		return
+	}
+	count, err := counter.UntaggedTenantCount(context.Background())
+	if err != nil {
+		s.logger.Printf(`{"event":"audit_legacy_rows_failed","error":%q}`, err.Error())
+		return
+	}
+	if count > 0 {
+		s.logger.Printf(`{"event":"audit_legacy_rows","count":%d}`, count)
+	}
+}
+
+// Governance records describe a package, not the tenant that wrote them: every
+// tenant that owns the package keeps reading the same history. What a tenant
+// may not read is the history of packages it does not own.
+func (s *Server) listGovernanceChanges(ctx context.Context, principal auth.Principal, query catalog.GovernanceQuery) (catalog.GovernancePage, *catalog.Error) {
+	page, err := s.governanceWorkflow.ListGovernanceChanges(ctx, principal, query)
+	if err != nil || s.enterprise == nil {
+		return page, err
+	}
+	visible := make([]catalog.GovernanceRecord, 0, len(page.Items))
+	for _, item := range page.Items {
+		if s.enterprise.VisibleTo(principal, item.PackageName) {
+			visible = append(visible, item)
+		}
+	}
+	page.Items = visible
+	return page, nil
 }
 
 func (s *Server) serveCachedReadJSON(writer http.ResponseWriter, request *http.Request, ttl time.Duration, load func() (any, *catalog.Error)) {
@@ -280,7 +323,7 @@ func (s *Server) newEngine() *gin.Engine {
 		ReadListCacheTTL:    s.readListCacheTTL,
 		AuthorizePackage:    s.accessWorkflow.AuthorizePackage,
 		AuthorizeAction:     s.accessWorkflow.AuthorizeAction,
-		ListGovernance:      s.governanceWorkflow.ListGovernanceChanges,
+		ListGovernance:      s.listGovernanceChanges,
 		AcquireWriteLimiter: func() (func(), *catalog.Error) {
 			return s.writeLimiter.Acquire()
 		},
