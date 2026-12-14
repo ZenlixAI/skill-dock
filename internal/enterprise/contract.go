@@ -118,12 +118,12 @@ type RevocationList struct {
 }
 
 type RuntimeEventEntry struct {
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Integrity string `json:"integrity"`
-	State     string `json:"state"`
-	Result    string `json:"result"`
-	ErrorCode string `json:"errorCode,omitempty"`
+	Name      string  `json:"name"`
+	Version   string  `json:"version"`
+	Integrity *string `json:"integrity"`
+	State     string  `json:"state"`
+	Result    string  `json:"result"`
+	ErrorCode string  `json:"errorCode,omitempty"`
 }
 
 type RuntimeEvent struct {
@@ -585,8 +585,11 @@ func ValidateRuntimeEvent(event RuntimeEvent) error {
 		return errors.New("entries is required")
 	}
 	for _, entry := range event.Entries {
-		if entry.Name == "" || !semverPattern.MatchString(entry.Version) || !integrityPattern.MatchString(entry.Integrity) {
-			return errors.New("entry name, version or integrity is invalid")
+		if entry.Name == "" || !semverPattern.MatchString(entry.Version) {
+			return errors.New("entry name or version is invalid")
+		}
+		if entry.Integrity != nil && !integrityPattern.MatchString(*entry.Integrity) {
+			return errors.New("entry integrity is invalid")
 		}
 		switch entry.State {
 		case "effective", "blocked", "revoked", "disabled":

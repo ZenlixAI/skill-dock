@@ -855,7 +855,7 @@ func auditTargetForEvent(event RuntimeEvent) AuditTarget {
 		entry := event.Entries[0]
 		target.Name = entry.Name
 		target.Version = stringPointer(entry.Version)
-		target.Integrity = stringPointer(entry.Integrity)
+		target.Integrity = entry.Integrity
 	}
 	return target
 }
