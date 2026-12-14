@@ -1,7 +1,7 @@
 // Builds the demo registry metadata, the enterprise fixture, and the public key
 // map from the tarballs the launch script packed.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const work = process.argv[2];
 const npmPort = Number(process.argv[3]);
@@ -29,6 +29,12 @@ for (const release of releases) {
   list.push(release);
   byPackage.set(release.packageName, list);
 }
+
+// Principals, tenants and the organisation come from the enterprise fixture
+// both control planes share; this script only adds the releases it packed.
+const sharedFixturePath = process.env.ENTERPRISE_SHARED_FIXTURE?.trim()
+  || resolve(import.meta.dirname, '../../../dsh-zenlix-enterprise/fixtures/enterprise/fixture.json');
+const sharedFixture = JSON.parse(readFileSync(sharedFixturePath, 'utf8'));
 
 const tarballBase = `http://127.0.0.1:${npmPort}`;
 
@@ -69,42 +75,9 @@ const metadata = Object.fromEntries(
 );
 
 const fixture = {
-  orgId: 'org-demo',
-  tenants: [{ tenantId: 'tenant-a' }, { tenantId: 'tenant-b' }],
-  principals: [
-    {
-      token: 'demo-admin-a',
-      tenantId: 'tenant-a',
-      subjectId: 'admin-a',
-      subjectType: 'user',
-      roles: ['admin', 'publisher'],
-      scopes: ['skill:consume', 'skill:report', 'skill:approve'],
-    },
-    {
-      token: 'demo-member-a',
-      tenantId: 'tenant-a',
-      subjectId: 'member-a',
-      subjectType: 'user',
-      roles: ['member'],
-      scopes: ['skill:consume', 'skill:report'],
-    },
-    {
-      token: 'demo-admin-b',
-      tenantId: 'tenant-b',
-      subjectId: 'admin-b',
-      subjectType: 'user',
-      roles: ['admin', 'publisher'],
-      scopes: ['skill:consume', 'skill:report', 'skill:approve'],
-    },
-    {
-      token: 'demo-member-b',
-      tenantId: 'tenant-b',
-      subjectId: 'member-b',
-      subjectType: 'user',
-      roles: ['member'],
-      scopes: ['skill:consume', 'skill:report'],
-    },
-  ],
+  orgId: sharedFixture.orgId,
+  tenants: sharedFixture.tenants,
+  principals: sharedFixture.principals,
   packages: [...byPackage.keys()].map((packageName) => ({ packageName, tenantId: 'tenant-a' })),
   approvals: releases.map((release) => ({
     packageName: release.packageName,
