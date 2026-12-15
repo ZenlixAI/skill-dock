@@ -168,6 +168,8 @@ func configuredRuntimeConfig() backend.Config {
 			NPMRegistryPublishAuthorization: artifactPublishAuthorization,
 			PublicNPMRegistryURL:            publicInstallURL,
 			AuthTokens:                      configuredAuthTokens(),
+			AuthMode:                        os.Getenv("SKILL_REGISTRY_AUTH_MODE"),
+			Logto:                           configuredLogto(),
 			Enterprise:                      configuredEnterprise(),
 			ExternalSkillSearcher:           configuredExternalSkillSearcher(),
 			Logger:                          log.New(os.Stderr, "", 0),
@@ -267,6 +269,21 @@ func configuredAddr() string {
 		return ":" + port
 	}
 	return ":8080"
+}
+
+func configuredLogto() *auth.LogtoConfig {
+	issuer := strings.TrimSpace(os.Getenv("SKILL_REGISTRY_LOGTO_ISSUER"))
+	audience := strings.TrimSpace(os.Getenv("SKILL_REGISTRY_LOGTO_AUDIENCE"))
+	jwksURL := strings.TrimSpace(os.Getenv("SKILL_REGISTRY_LOGTO_JWKS_URL"))
+	if issuer == "" && audience == "" && jwksURL == "" {
+		return nil
+	}
+	return &auth.LogtoConfig{
+		Issuer:    issuer,
+		Audience:  audience,
+		JWKSURL:   jwksURL,
+		ClockSkew: envDurationOrDefault("SKILL_REGISTRY_LOGTO_CLOCK_SKEW", 60*time.Second),
+	}
 }
 
 func configuredAuthTokens() map[string]auth.TokenConfig {

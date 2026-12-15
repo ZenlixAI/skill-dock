@@ -182,6 +182,23 @@ func (h *handlers) requireScope(scope string, next gin.HandlerFunc) gin.HandlerF
 	}
 }
 
+func (h *handlers) requireAnyScope(scopes []string, next gin.HandlerFunc) gin.HandlerFunc {
+	return func(context *gin.Context) {
+		principal, ok := h.principal(context)
+		if !ok {
+			writeError(context, stdhttp.StatusUnauthorized, "unauthorized", "Authentication is required.")
+			return
+		}
+		for _, scope := range scopes {
+			if principal.HasScope(scope) {
+				next(context)
+				return
+			}
+		}
+		writeError(context, stdhttp.StatusForbidden, enterprise.CodeScopeMissing, "Required scope is missing.")
+	}
+}
+
 func (h *handlers) requireAdmin(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(context *gin.Context) {
 		principal, ok := h.principal(context)

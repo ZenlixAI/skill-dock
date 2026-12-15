@@ -9,12 +9,19 @@ import (
 	catalog "skill_registry/internal/catalog/domain"
 )
 
+const (
+	AuthModeStatic = "static"
+	AuthModeLogto  = "logto"
+)
+
 type Config struct {
 	ReaderToken       string
 	AuthoringToken    string
 	PublisherToken    string
 	Tokens            map[string]TokenConfig
 	DisableHeaderAuth bool
+	AuthMode          string
+	Logto             *LogtoConfig
 }
 
 type TokenConfig struct {
@@ -73,58 +80,85 @@ type AuthorizationError struct {
 type Authorizer struct {
 	tokens          map[string]Principal
 	allowHeaderAuth bool
+	logto           *LogtoVerifier
 	capabilities    map[Action]map[string]struct{}
 }
 
+func (a *Authorizer) LogtoMode() bool {
+	return a != nil && a.logto != nil
+}
+
 func NewAuthorizer(config Config) *Authorizer {
-	tokens := make(map[string]Principal)
-	for token, tokenConfig := range config.Tokens {
-		role := strings.TrimSpace(tokenConfig.Role)
-		if strings.TrimSpace(token) == "" || role == "" {
-			continue
-		}
-		actor := strings.TrimSpace(tokenConfig.Actor)
-		if actor == "" {
-			actor = role
-		}
-		subjectID := strings.TrimSpace(tokenConfig.SubjectID)
-		if subjectID == "" {
-			subjectID = actor
-		}
-		authRevision := tokenConfig.AuthRevision
-		if authRevision <= 0 {
-			authRevision = 1
-		}
-		tokens[strings.TrimSpace(token)] = Principal{
-			Role:            role,
-			Actor:           actor,
-			AuthMechanism:   "configured_token",
-			AllowedPackages: append([]string(nil), tokenConfig.AllowedPackages...),
-			SubjectID:       subjectID,
-			SubjectType:     strings.TrimSpace(tokenConfig.SubjectType),
-			Roles:           append([]string(nil), tokenConfig.Roles...),
-			Scopes:          append([]string(nil), tokenConfig.Scopes...),
-			TenantID:        strings.TrimSpace(tokenConfig.TenantID),
-			OrgID:           strings.TrimSpace(tokenConfig.OrgID),
-			AuthMode:        strings.TrimSpace(tokenConfig.AuthMode),
-			AuthRevision:    authRevision,
-		}
+	mode := strings.TrimSpace(config.AuthMode)
+	if mode == "" {
+		mode = AuthModeStatic
 	}
-	if len(tokens) == 0 {
-		if strings.TrimSpace(config.ReaderToken) != "" {
-			tokens[strings.TrimSpace(config.ReaderToken)] = Principal{Role: "reader", Actor: "reader", AuthMechanism: "legacy_token"}
+	if mode != AuthModeStatic && mode != AuthModeLogto {
+		panic("auth: unknown auth mode " + mode)
+	}
+	var logto *LogtoVerifier
+	if mode == AuthModeLogto {
+		if config.Logto == nil {
+			panic("auth: logto mode requires a logto configuration")
 		}
-		if strings.TrimSpace(config.AuthoringToken) != "" {
-			tokens[strings.TrimSpace(config.AuthoringToken)] = Principal{Role: "authoring", Actor: "authoring", AuthMechanism: "legacy_token"}
+		verifier, err := NewLogtoVerifier(*config.Logto)
+		if err != nil {
+			panic("auth: " + err.Error())
 		}
-		if strings.TrimSpace(config.PublisherToken) != "" {
-			tokens[strings.TrimSpace(config.PublisherToken)] = Principal{Role: "publisher", Actor: "publisher", AuthMechanism: "legacy_token"}
+		logto = verifier
+	}
+
+	tokens := make(map[string]Principal)
+	if mode == AuthModeStatic {
+		for token, tokenConfig := range config.Tokens {
+			role := strings.TrimSpace(tokenConfig.Role)
+			if strings.TrimSpace(token) == "" || role == "" {
+				continue
+			}
+			actor := strings.TrimSpace(tokenConfig.Actor)
+			if actor == "" {
+				actor = role
+			}
+			subjectID := strings.TrimSpace(tokenConfig.SubjectID)
+			if subjectID == "" {
+				subjectID = actor
+			}
+			authRevision := tokenConfig.AuthRevision
+			if authRevision <= 0 {
+				authRevision = 1
+			}
+			tokens[strings.TrimSpace(token)] = Principal{
+				Role:            role,
+				Actor:           actor,
+				AuthMechanism:   "configured_token",
+				AllowedPackages: append([]string(nil), tokenConfig.AllowedPackages...),
+				SubjectID:       subjectID,
+				SubjectType:     strings.TrimSpace(tokenConfig.SubjectType),
+				Roles:           append([]string(nil), tokenConfig.Roles...),
+				Scopes:          append([]string(nil), tokenConfig.Scopes...),
+				TenantID:        strings.TrimSpace(tokenConfig.TenantID),
+				OrgID:           strings.TrimSpace(tokenConfig.OrgID),
+				AuthMode:        strings.TrimSpace(tokenConfig.AuthMode),
+				AuthRevision:    authRevision,
+			}
+		}
+		if len(tokens) == 0 {
+			if strings.TrimSpace(config.ReaderToken) != "" {
+				tokens[strings.TrimSpace(config.ReaderToken)] = Principal{Role: "reader", Actor: "reader", AuthMechanism: "legacy_token"}
+			}
+			if strings.TrimSpace(config.AuthoringToken) != "" {
+				tokens[strings.TrimSpace(config.AuthoringToken)] = Principal{Role: "authoring", Actor: "authoring", AuthMechanism: "legacy_token"}
+			}
+			if strings.TrimSpace(config.PublisherToken) != "" {
+				tokens[strings.TrimSpace(config.PublisherToken)] = Principal{Role: "publisher", Actor: "publisher", AuthMechanism: "legacy_token"}
+			}
 		}
 	}
 
 	return &Authorizer{
 		tokens:          tokens,
-		allowHeaderAuth: len(tokens) == 0 && !config.DisableHeaderAuth,
+		allowHeaderAuth: mode == AuthModeStatic && len(tokens) == 0 && !config.DisableHeaderAuth,
+		logto:           logto,
 		capabilities:    defaultCapabilities(),
 	}
 }
@@ -139,6 +173,10 @@ func (a *Authorizer) Authenticate(request *http.Request) (Principal, bool) {
 		token := strings.TrimSpace(strings.TrimPrefix(authorization, bearerPrefix))
 		if token == "" {
 			return Principal{}, false
+		}
+		if a.logto != nil {
+			current, err := a.logto.Verify(token)
+			return current, err == nil
 		}
 		current, ok := a.tokens[token]
 		return current, ok
@@ -176,6 +214,18 @@ func (a *Authorizer) AuthorizeRole(current Principal, allowedRoles ...string) *A
 }
 
 func (a *Authorizer) AuthorizeAction(current Principal, action Action) *AuthorizationError {
+	if current.AuthMechanism == "logto_jwt" {
+		requiredScope, gated := actionScopes[action]
+		if !gated || current.HasScope(requiredScope) {
+			return nil
+		}
+		return &AuthorizationError{
+			Status:  http.StatusForbidden,
+			Code:    "forbidden",
+			Message: "Action requires a scope the organization token does not carry.",
+			Details: map[string]any{"action": string(action), "requiredScope": requiredScope},
+		}
+	}
 	allowedRoles, ok := a.capabilities[action]
 	if !ok {
 		return &AuthorizationError{
@@ -311,6 +361,21 @@ func matchesPackagePattern(pattern string, packageName string) bool {
 		return strings.HasPrefix(packageName, strings.TrimSuffix(pattern, "*"))
 	}
 	return packageName == pattern
+}
+
+// actionScopes is the scope each action needs from an organization token. A
+// logto_jwt principal is authorized by these alone; configured tokens keep the
+// role table so existing deployments and fixtures are unaffected.
+var actionScopes = map[Action]string{
+	ActionReadCatalog:            "skill:read",
+	ActionReadAuditEvents:        "audit:read",
+	ActionPackagingPrepare:       "skill:publish",
+	ActionPackagingValidate:      "skill:publish",
+	ActionPackagingPack:          "skill:publish",
+	ActionPackagingPublish:       "skill:publish",
+	ActionCreateReleaseRecord:    "skill:publish",
+	ActionApplySkillGovernance:   "skill:publish",
+	ActionApplyVersionGovernance: "skill:publish",
 }
 
 func defaultCapabilities() map[Action]map[string]struct{} {

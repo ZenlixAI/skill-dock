@@ -16,8 +16,8 @@ func RegisterRoutes(engine *gin.Engine, service *enterprise.Service) {
 	engine.GET("/api/v1/enterprise/skills/revocations", handlers.revocations)
 	engine.POST("/api/v1/enterprise/skills/revocations", handlers.requireScope("skill:approve", handlers.addRevocation))
 	engine.POST("/api/v1/enterprise/skills/approvals", handlers.requireScope("skill:approve", handlers.createApproval))
-	engine.POST("/api/v1/enterprise/skills/reports", handlers.requireScope("skill:report", handlers.createReport))
-	engine.GET("/api/v1/enterprise/skills/:package/install-target", handlers.installTarget)
+	engine.POST("/api/v1/enterprise/skills/reports", handlers.requireAnyScope([]string{"skill:report", "host:report"}, handlers.createReport))
+	engine.GET("/api/v1/enterprise/skills/:package/install-target", handlers.requireScope("skill:consume", handlers.installTarget))
 
 	// Inspection and fixture reload exist for demos, acceptance runs and tests.
 	// A production-shaped deployment leaves ENTERPRISE_DEBUG unset and gets none

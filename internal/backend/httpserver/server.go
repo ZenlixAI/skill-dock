@@ -51,6 +51,8 @@ type ServerConfig struct {
 	NPMRegistryPublishClient        *http.Client
 	PublicNPMRegistryURL            string
 	AuthTokens                      map[string]auth.TokenConfig
+	AuthMode                        string
+	Logto                           *auth.LogtoConfig
 	Enterprise                      *enterprise.Config
 	ImportReview                    ImportReviewFunc
 	Publish                         PublishFunc
@@ -117,6 +119,8 @@ func NewServer(config ServerConfig) *Server {
 		AuthoringToken: config.AuthoringToken,
 		PublisherToken: config.PublisherToken,
 		Tokens:         config.AuthTokens,
+		AuthMode:       config.AuthMode,
+		Logto:          config.Logto,
 	})
 	auditRecorder := platformaudit.NewRecorder(config.Audit)
 	idempotencyStore := config.Idempotency
@@ -550,6 +554,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) authenticateRequest(request *http.Request) (auth.Principal, bool) {
 	if s.enterprise != nil {
+		if s.authorizer.LogtoMode() {
+			return s.authorizer.Authenticate(request)
+		}
 		return s.enterprise.Authenticate(request)
 	}
 	return s.authorizer.Authenticate(request)
