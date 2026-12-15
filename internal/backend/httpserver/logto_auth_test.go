@@ -243,3 +243,23 @@ func TestLogtoReportsAcceptHostReportScope(t *testing.T) {
 		t.Fatalf("token without a report scope must be refused, got %d", status)
 	}
 }
+
+func TestLogtoPolicyReadsRequireSkillReadScope(t *testing.T) {
+	signingKey := newServerLogtoKey(t, "key-1")
+	jwks := signingKey.jwksServer(t)
+	server := newLogtoEnterpriseServer(t, jwks.URL)
+	defer server.Close()
+
+	for _, path := range []string{"/api/v1/enterprise/skills/policies/effective", "/api/v1/enterprise/skills/revocations"} {
+		reader := enterpriseGet(t, server, path, signingKey.token(t, map[string]any{"scope": "skill:read"}))
+		reader.Body.Close()
+		if reader.StatusCode == http.StatusUnauthorized || reader.StatusCode == http.StatusForbidden {
+			t.Fatalf("%s with skill:read must pass the gate, got %d", path, reader.StatusCode)
+		}
+		consumer := enterpriseGet(t, server, path, signingKey.token(t, map[string]any{"scope": "skill:consume"}))
+		consumer.Body.Close()
+		if consumer.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s without skill:read must be refused, got %d", path, consumer.StatusCode)
+		}
+	}
+}

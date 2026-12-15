@@ -182,6 +182,21 @@ func (h *handlers) requireScope(scope string, next gin.HandlerFunc) gin.HandlerF
 	}
 }
 
+func (h *handlers) requireLogtoScope(scope string, next gin.HandlerFunc) gin.HandlerFunc {
+	return func(context *gin.Context) {
+		principal, ok := h.principal(context)
+		if !ok {
+			writeError(context, stdhttp.StatusUnauthorized, "unauthorized", "Authentication is required.")
+			return
+		}
+		if principal.AuthMode == auth.AuthModeLogto && !principal.HasScope(scope) {
+			writeError(context, stdhttp.StatusForbidden, enterprise.CodeScopeMissing, "Required scope is missing.")
+			return
+		}
+		next(context)
+	}
+}
+
 func (h *handlers) requireAnyScope(scopes []string, next gin.HandlerFunc) gin.HandlerFunc {
 	return func(context *gin.Context) {
 		principal, ok := h.principal(context)
