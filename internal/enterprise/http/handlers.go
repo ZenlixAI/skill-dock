@@ -33,6 +33,26 @@ func (h *handlers) effectivePolicy(context *gin.Context) {
 	writeJSON(context, stdhttp.StatusOK, gin.H{"policy": policy, "revocations": revocations})
 }
 
+func (h *handlers) whoami(context *gin.Context) {
+	principal, ok := h.principal(context)
+	if !ok {
+		writeError(context, stdhttp.StatusUnauthorized, "unauthorized", "Authentication is required.")
+		return
+	}
+	roles := append([]string{}, principal.Roles...)
+	scopes := append([]string{}, principal.Scopes...)
+	writeJSON(context, stdhttp.StatusOK, gin.H{
+		"principal": gin.H{
+			"tenantId":    principal.TenantID,
+			"subjectId":   principal.SubjectID,
+			"subjectType": principal.SubjectType,
+			"roles":       roles,
+			"scopes":      scopes,
+		},
+		"tenantId": principal.TenantID,
+	})
+}
+
 func (h *handlers) revocations(context *gin.Context) {
 	principal, ok := h.principal(context)
 	if !ok {

@@ -69,9 +69,11 @@ func newTestHarnessWith(t *testing.T, options harnessOptions) *testHarness {
 		Enabled: true,
 		Debug:   options.debug,
 		Principals: map[string]enterprise.PrincipalConfig{
-			"admin-a":  {TenantID: "tenant-a", SubjectID: "admin-a", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
-			"member-a": {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
-			"admin-b":  {TenantID: "tenant-b", SubjectID: "admin-b", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
+			"admin-a":    {TenantID: "tenant-a", SubjectID: "admin-a", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
+			"member-a":   {TenantID: "tenant-a", SubjectID: "member-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:consume"}},
+			"admin-b":    {TenantID: "tenant-b", SubjectID: "admin-b", SubjectType: "user", Roles: []string{"admin"}, Scopes: []string{"skill:approve", "skill:consume", "skill:report"}},
+			"security-a": {TenantID: "tenant-a", SubjectID: "security-a", SubjectType: "user", Roles: []string{"security-admin"}, Scopes: []string{"policy:revoke", "skill:read"}},
+			"reader-a":   {TenantID: "tenant-a", SubjectID: "reader-a", SubjectType: "user", Roles: []string{"member"}, Scopes: []string{"skill:read"}},
 		},
 		TenantIDs:            []string{"tenant-a", "tenant-b"},
 		Ownership:            map[string]string{testPackage: "tenant-a"},
@@ -434,5 +436,65 @@ func TestDebugRoutesNeedExplicitDebugMode(t *testing.T) {
 		if recorder := harness.request(t, route.method, route.path, "admin-a", nil); recorder.Code != http.StatusNotFound {
 			t.Fatalf("%s %s: expected 404 without debug mode, got %d", route.method, route.path, recorder.Code)
 		}
+	}
+}
+
+func TestWhoamiReportsAuthenticatedPrincipal(t *testing.T) {
+	harness := newTestHarness(t)
+	recorder := harness.request(t, http.MethodGet, "/api/v1/enterprise/skills/whoami", "admin-a", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body %s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		TenantID  string `json:"tenantId"`
+		Principal struct {
+			TenantID  string   `json:"tenantId"`
+			SubjectID string   `json:"subjectId"`
+			Roles     []string `json:"roles"`
+			Scopes    []string `json:"scopes"`
+		} `json:"principal"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode whoami: %v", err)
+	}
+	if payload.TenantID != "tenant-a" || payload.Principal.TenantID != "tenant-a" || payload.Principal.SubjectID != "admin-a" {
+		t.Fatalf("unexpected whoami identity: %+v", payload)
+	}
+	if !containsString(payload.Principal.Scopes, "skill:approve") || !containsString(payload.Principal.Roles, "admin") {
+		t.Fatalf("whoami must carry roles and scopes: %+v", payload.Principal)
+	}
+	anonymous := harness.request(t, http.MethodGet, "/api/v1/enterprise/skills/whoami", "", nil)
+	if anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without a token, got %d", anonymous.Code)
+	}
+}
+
+func TestRevocationScopeIsSeparateFromApprovalScope(t *testing.T) {
+	harness := newTestHarness(t)
+	input := enterprise.RevocationInput{
+		Name:      testPackage,
+		Version:   testVersion,
+		Integrity: harness.integrity,
+		Severity:  "high",
+		Action:    "disable",
+		Reason:    "security withdrawal",
+	}
+	refused := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/revocations", "reader-a", input)
+	if refused.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for skill:read only, got %d body %s", refused.Code, refused.Body.String())
+	}
+	assertErrorCode(t, refused, enterprise.CodeScopeMissing)
+	created := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/revocations", "security-a", input)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for policy:revoke, got %d body %s", created.Code, created.Body.String())
+	}
+	approval := harness.request(t, http.MethodPost, "/api/v1/enterprise/skills/approvals", "security-a", map[string]any{
+		"packageName": testPackage,
+		"version":     testVersion,
+		"integrity":   harness.integrity,
+		"decision":    "approved",
+	})
+	if approval.Code != http.StatusForbidden {
+		t.Fatalf("policy:revoke alone must not grant approvals, got %d body %s", approval.Code, approval.Body.String())
 	}
 }

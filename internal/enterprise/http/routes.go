@@ -14,7 +14,8 @@ func RegisterRoutes(engine *gin.Engine, service *enterprise.Service) {
 
 	engine.GET("/api/v1/enterprise/skills/policies/effective", handlers.requireLogtoScope("skill:read", handlers.effectivePolicy))
 	engine.GET("/api/v1/enterprise/skills/revocations", handlers.requireLogtoScope("skill:read", handlers.revocations))
-	engine.POST("/api/v1/enterprise/skills/revocations", handlers.requireScope("skill:approve", handlers.addRevocation))
+	engine.GET("/api/v1/enterprise/skills/whoami", handlers.requireLogtoScope("skill:read", handlers.whoami))
+	engine.POST("/api/v1/enterprise/skills/revocations", handlers.requireAnyScope([]string{"policy:revoke", "skill:approve"}, handlers.addRevocation))
 	engine.POST("/api/v1/enterprise/skills/approvals", handlers.requireScope("skill:approve", handlers.createApproval))
 	engine.POST("/api/v1/enterprise/skills/reports", handlers.requireAnyScope([]string{"skill:report", "host:report"}, handlers.createReport))
 	engine.GET("/api/v1/enterprise/skills/:package/install-target", handlers.requireScope("skill:consume", handlers.installTarget))

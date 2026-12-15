@@ -250,7 +250,7 @@ func TestLogtoPolicyReadsRequireSkillReadScope(t *testing.T) {
 	server := newLogtoEnterpriseServer(t, jwks.URL)
 	defer server.Close()
 
-	for _, path := range []string{"/api/v1/enterprise/skills/policies/effective", "/api/v1/enterprise/skills/revocations"} {
+	for _, path := range []string{"/api/v1/enterprise/skills/policies/effective", "/api/v1/enterprise/skills/revocations", "/api/v1/enterprise/skills/whoami"} {
 		reader := enterpriseGet(t, server, path, signingKey.token(t, map[string]any{"scope": "skill:read"}))
 		reader.Body.Close()
 		if reader.StatusCode == http.StatusUnauthorized || reader.StatusCode == http.StatusForbidden {
